@@ -2,13 +2,17 @@
 
 from dataclasses import asdict
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
-    QGroupBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -17,7 +21,10 @@ from PyQt6.QtWidgets import (
 from continuwave.core.cameras import Camera
 from continuwave.core.sensor import SETTING_LIMITS, SensorSettings
 from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
-from continuwave.core.zernike import ZERNIKE_TERMS
+from continuwave.core.zernike import ZERNIKE_TERMS, short_name
+from continuwave.gui import style
+
+BOX_WIDTH_PX = 164
 
 # name of the setting: label, decimals (None for whole numbers)
 NUMBER_SETTINGS = {
@@ -35,11 +42,46 @@ def _number_box(low: float, high: float, decimals: int | None) -> QSpinBox | QDo
     if decimals is not None:
         box.setDecimals(decimals)
     box.setRange(low, high)
+    box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)  # The arrow keys still work
+    box.setAlignment(Qt.AlignmentFlag.AlignRight)
     box.setKeyboardTracking(False)  # Act once typing is done, not on every key
     return box
 
 
-class SettingsPanel(QWidget):
+class _Section(QWidget):
+    """A numbered heading over rows of labels and boxes."""
+
+    def __init__(self, number: int, title: str):
+        super().__init__()
+        heading = QHBoxLayout()
+        number_label = QLabel(f"{number:02d}")
+        number_label.setObjectName("sectionNumber")
+        heading.addWidget(number_label)
+        heading.addWidget(style.small_capitals(title, "heading"))
+        heading.addStretch()
+
+        self._rows = QGridLayout()
+        self._rows.setVerticalSpacing(7)
+        self._rows.setColumnStretch(0, 1)  # Keeps the boxes of all sections in line
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(9)
+        layout.addLayout(heading)
+        layout.addLayout(self._rows)
+
+    def add_row(self, label: str, box: QWidget) -> None:
+        """Add a box with its label."""
+        box.setFixedWidth(BOX_WIDTH_PX)
+        row = self._rows.rowCount()
+        self._rows.addWidget(QLabel(label), row, 0)
+        self._rows.addWidget(box, row, 1)
+
+    def add_wide_row(self, widget: QWidget) -> None:
+        """Add something that needs no label."""
+        self._rows.addWidget(widget, self._rows.rowCount(), 0, 1, 2)
+
+
+class SettingsPanel(QFrame):
     """The left-hand column of the window."""
 
     settings_changed = pyqtSignal(object)  # SensorSettings
@@ -49,21 +91,20 @@ class SettingsPanel(QWidget):
 
     def __init__(self, settings: SensorSettings, camera_names: list[str]):
         super().__init__()
-        sensor_group = QGroupBox("Sensor")
-        sensor_form = QFormLayout(sensor_group)
+        self.setObjectName("sideBar")
+        sensor_section = _Section(1, "Sensor")
         self.boxes = {}
         for name, (label, decimals) in NUMBER_SETTINGS.items():
             box = _number_box(*SETTING_LIMITS[name], decimals)
             box.valueChanged.connect(self._emit_settings)
-            sensor_form.addRow(label, box)
+            sensor_section.add_row(label, box)
             self.boxes[name] = box
         self.shift_box = QCheckBox("Remove overall shift")
         self.shift_box.setToolTip("Subtract overall movement (loses tilt)")
         self.shift_box.toggled.connect(self._emit_settings)
-        sensor_form.addRow(self.shift_box)
+        sensor_section.add_wide_row(self.shift_box)
 
-        camera_group = QGroupBox("Camera")
-        camera_form = QFormLayout(camera_group)
+        camera_section = _Section(2, "Camera")
         self.camera_box = QComboBox()
         self.camera_box.addItems(camera_names)
         self.camera_box.textActivated.connect(self.camera_selected)
@@ -79,17 +120,32 @@ class SettingsPanel(QWidget):
         policy.setRetainSizeWhenHidden(True)
         self.scene_box.setSizePolicy(policy)
 
-        camera_form.addRow("Camera", self.camera_box)
-        camera_form.addRow("Exposure (µs)", self.exposure_box)
-        camera_form.addRow("Gain", self.gain_box)
-        camera_form.addRow("Scene", self.scene_box)
+        camera_section.add_wide_row(self.camera_box)  # Names of real cameras are long
+        camera_section.add_row("Exposure (µs)", self.exposure_box)
+        camera_section.add_row("Gain", self.gain_box)
+        camera_section.add_row("Scene", self.scene_box)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(sensor_group)
-        layout.addWidget(camera_group)
+        content = QWidget()
+        content.setObjectName("sideBarContent")
+        content.setStyleSheet("QWidget#sideBarContent { background: transparent; }")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(14)
+        layout.addWidget(sensor_section)
+        layout.addWidget(style.rule())
+        layout.addWidget(camera_section)
         layout.addWidget(self._make_optics_group())  # Last, so that hiding it moves nothing
         layout.addStretch()
+
+        scroll_area = QScrollArea()  # For small screens
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.setWidget(content)
+        scroll_area.viewport().setAutoFillBackground(False)
+        scroll_area.setMinimumWidth(content.sizeHint().width() + 10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(1, 1, 1, 1)
+        outer.addWidget(scroll_area)
 
         self._showing_optics = False
         self._settings = settings
@@ -133,20 +189,25 @@ class SettingsPanel(QWidget):
         if isinstance(camera, VirtualOpticsCamera):
             self._show_optics(camera.optics)
 
-    def _make_optics_group(self) -> QGroupBox:
+    def _make_optics_group(self) -> QWidget:
         """Controls of the virtual optics."""
-        self.optics_group = QGroupBox("Virtual optics")
-        form = QFormLayout(self.optics_group)
+        self.optics_group = QWidget()
+        section = _Section(3, "Virtual optics")
+        layout = QVBoxLayout(self.optics_group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        layout.addWidget(style.rule())
+        layout.addWidget(section)
         self.focal_length_box = _number_box(-100_000, 100_000, 0)
         self.focal_length_box.setToolTip("0 for no lens")
         self.lens_gap_box = _number_box(0, 10_000, 1)
         self.aberration_box = QComboBox()
-        self.aberration_box.addItems([name for _, _, name in ZERNIKE_TERMS[1:]])
+        self.aberration_box.addItems([short_name(name) for _, _, name in ZERNIKE_TERMS[1:]])
         self.amplitude_box = _number_box(-20, 20, 2)
-        form.addRow("Focal length (mm)", self.focal_length_box)
-        form.addRow("Lens to diffuser (mm)", self.lens_gap_box)
-        form.addRow("Aberration", self.aberration_box)
-        form.addRow("Amplitude (waves RMS)", self.amplitude_box)
+        section.add_row("Focal length (mm)", self.focal_length_box)
+        section.add_row("Lens to diffuser (mm)", self.lens_gap_box)
+        section.add_row("Aberration", self.aberration_box)
+        section.add_row("Size (waves RMS)", self.amplitude_box)
         for box in (self.focal_length_box, self.lens_gap_box, self.amplitude_box):
             box.valueChanged.connect(self._emit_optics)
         self.aberration_box.currentIndexChanged.connect(self._emit_optics)

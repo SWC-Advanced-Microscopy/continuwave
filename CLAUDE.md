@@ -47,6 +47,8 @@ tests/              test_unit (fast, no display), test_integration (GUI, headles
 # GUI conventions
 
 - A control appearing or disappearing moves nothing else: give it its room from the start.
+- All colours, fonts and the style sheet are in `gui/style.py`: warm browns, cream text and one copper
+  accent, so that it does not look like RayCrafter. Do not set colours elsewhere.
 - Tooltips are brief labels, a few words, never sentences of explanation.
 
 

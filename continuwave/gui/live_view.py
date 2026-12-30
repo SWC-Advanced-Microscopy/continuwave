@@ -7,6 +7,7 @@ from PyQt6.QtCore import QRectF, pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from continuwave.core.sensor import Region
+from continuwave.gui import style
 
 DISPLAY_SIDE_PX = 800  # Larger images are downscaled for display
 SMALLEST_REGION_PX = 64
@@ -23,7 +24,7 @@ def _for_display(image: np.ndarray) -> np.ndarray:
 
 
 class LiveView(QWidget):
-    """Shows frames. With a reference, it is red and the frame is green."""
+    """Shows frames. With a reference, it is copper and the frame is blue: together, cream."""
 
     region_changed = pyqtSignal(object)  # Region, or None
 
@@ -34,21 +35,23 @@ class LiveView(QWidget):
         self.image_item = pg.ImageItem()
         self._view.addItem(self.image_item)
 
-        self.roi = pg.ROI((0, 0), (1, 1), aspectLocked=True, pen=pg.mkPen("y", width=2))
+        self.roi = pg.ROI(
+            (0, 0), (1, 1), aspectLocked=True, pen=pg.mkPen(style.ACCENT_BRIGHT, width=2)
+        )
         self.roi.addScaleHandle((1, 1), (0, 0))
         self.roi.addScaleHandle((0, 0), (1, 1))
         self.roi.setVisible(False)
         self.roi.sigRegionChangeFinished.connect(self._emit_region)
         self._view.addItem(self.roi)
 
-        self.message_label = QLabel()  # Above the image, always there so that nothing moves
+        self.message_label = QLabel()  # Below the image, always there so that nothing moves
         self.message_label.setWordWrap(True)
-        self.message_label.setStyleSheet("color: #ff9f43; font-weight: bold")
+        self.message_label.setObjectName("warning")
         self.message_label.setFixedHeight(3 * self.message_label.fontMetrics().lineSpacing() + 4)
 
         self.overlay_box = QCheckBox("Reference overlay")
         self.overlay_box.setChecked(True)
-        self.overlay_box.setToolTip("Reference red, live green")
+        self.overlay_box.setToolTip("Reference copper, live blue")
         self.overlay_box.toggled.connect(self._redraw)
         self.roi_box = QCheckBox("Region of interest")
         self.roi_box.setToolTip("Analyse only a square part")
@@ -60,8 +63,13 @@ class LiveView(QWidget):
         boxes.addStretch()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.message_label)
-        layout.addWidget(graphics)
+        layout.setSpacing(8)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.addWidget(graphics, stretch=1)
+        content_layout.addWidget(self.message_label)
+        layout.addWidget(style.card(content, "Camera"), stretch=1)
         layout.addLayout(boxes)
 
         self._side = 0
@@ -121,7 +129,12 @@ class LiveView(QWidget):
         reference = self._small_reference
         overlay = self.overlay_box.isChecked() and reference is not None
         if overlay and reference.shape == shown.shape:
-            shown = np.dstack([reference, shown, np.zeros_like(shown)])
+            shown = cv2.merge(
+                [
+                    cv2.addWeighted(reference, ours / 255, shown, theirs / 255, 0)
+                    for ours, theirs in zip(style.REFERENCE_RGB, style.LIVE_RGB)
+                ]
+            )
         self.image_item.setImage(shown, autoLevels=False, levels=(0, 255))
         self.image_item.setRect(QRectF(0, 0, self._side, self._side))
 

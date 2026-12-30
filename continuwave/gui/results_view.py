@@ -1,12 +1,14 @@
-"""Phase map, displacement maps, Zernike coefficients and summary numbers."""
+"""Wavefront map, displacement maps, Zernike coefficients and summary numbers."""
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -19,20 +21,43 @@ from PyQt6.QtWidgets import (
 from continuwave.core.focal_length import focal_length_m, longest_focal_length_m
 from continuwave.core.psf import strehl_ratio
 from continuwave.core.sensor import SensorSettings, Wavefront
-from continuwave.core.zernike import TILT_X, TILT_Y, ZERNIKE_TERMS, subtract_terms
+from continuwave.core.zernike import TILT_X, TILT_Y, ZERNIKE_TERMS, short_name, subtract_terms
+from continuwave.gui import style
 
 VALID_WARNING_FRACTION = 0.9
 TILT_TERMS = (TILT_X, TILT_Y)
 UNITS = {"waves": ("waves", 1.0), "radians": ("rad", 2 * np.pi)}
 
 
+class SteadyScale:
+    """The limit of a symmetrical scale, which stays put while the values only flicker.
+
+    It changes when a value goes beyond it, or when all have become much smaller.
+    """
+
+    MARGIN = 1.15  # Room above the largest value when the scale changes
+    SMALLEST_FILL = 0.6  # The scale shrinks when the largest value is below this part of it
+
+    def __init__(self):
+        self._limit = 0.0
+
+    def limit_for(self, largest: float) -> float:
+        """The limit to use for values up to ``largest``."""
+        largest = max(largest, 1e-3)
+        if not self.SMALLEST_FILL * self._limit <= largest <= self._limit:
+            self._limit = largest * self.MARGIN
+        return self._limit
+
+
 class MapPlot(pg.GraphicsLayoutWidget):
     """An image with a diverging colour scale centred on zero."""
 
-    def __init__(self, title: str):
+    def __init__(self):
         super().__init__()
-        self._title = title
-        self.plot = self.addPlot(title=title)
+        self.unit_label = QLabel()  # For the card's heading
+        self._scale = SteadyScale()
+        self.ci.setContentsMargins(0, 0, 0, 0)
+        self.plot = self.addPlot()
         self.plot.setAspectLocked(True)
         self.plot.invertY(True)
         self.plot.setMouseEnabled(False, False)
@@ -42,17 +67,58 @@ class MapPlot(pg.GraphicsLayoutWidget):
 
         self.image_item = pg.ImageItem()
         self.plot.addItem(self.image_item)
-        self.bar = pg.ColorBarItem(colorMap=pg.colormap.get("CET-D1"), interactive=False, width=14)
+        self.bar = pg.ColorBarItem(colorMap=style.diverging_colours(), interactive=False, width=10)
         self.bar.setImageItem(self.image_item)
         self.addItem(self.bar)
 
     def set_map(self, values: np.ndarray, unit: str) -> None:
         """Show ``values``, labelled with ``unit``."""
-        limit = max(float(np.abs(values).max()), 1e-3)
+        limit = self._scale.limit_for(float(np.abs(values).max()))
         self.image_item.setImage(values, autoLevels=False)
         self.image_item.setRect(QRectF(0, 0, values.shape[1], values.shape[0]))
         self.bar.setLevels((-limit, limit))
-        self.plot.setTitle(f"{self._title} ({unit})")
+        self.unit_label.setText(unit)
+
+
+class ResultCell(QWidget):
+    """One number of the results strip: a small title, the value in large type, and a note."""
+
+    def __init__(self, title: str):
+        super().__init__()
+        self._value, self._unit, self._note = QLabel("—"), QLabel(), QLabel()
+        self._value.setObjectName("value")
+        self._unit.setObjectName("unit")
+        self._note.setObjectName("muted")
+
+        number = QHBoxLayout()
+        number.setSpacing(4)
+        number.addWidget(self._value)
+        number.addWidget(self._unit, alignment=Qt.AlignmentFlag.AlignBottom)
+        number.addStretch()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 8, 8, 8)
+        layout.setSpacing(1)
+        layout.addWidget(style.small_capitals(title))
+        layout.addLayout(number)
+        layout.addWidget(self._note)
+
+    def show_value(self, value: str, unit: str = "", note: str = "") -> None:
+        """Change what is shown."""
+        self._value.setText(value)
+        self._unit.setText(unit)
+        self._note.setText(note)
+
+    def value(self) -> str:
+        """The number as shown."""
+        return self._value.text()
+
+    def unit(self) -> str:
+        """Its unit."""
+        return self._unit.text()
+
+    def note(self) -> str:
+        """The small print below it."""
+        return self._note.text()
 
 
 class ResultsView(QWidget):
@@ -63,19 +129,24 @@ class ResultsView(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.wavefront_map = MapPlot("Wavefront")
-        self.x_map = MapPlot("x displacement")
-        self.y_map = MapPlot("y displacement")
+        self.wavefront_map = MapPlot()
+        self.x_map = MapPlot()
+        self.y_map = MapPlot()
 
-        self.zernike_plot = pg.PlotWidget(title="Zernike coefficients")
+        self.zernike_plot = pg.PlotWidget()
+        self._zernike_scale = SteadyScale()
         self.zernike_plot.setMouseEnabled(False, False)
         self.zernike_plot.hideButtons()
         self.zernike_plot.invertY(True)
-        self.zernike_plot.showGrid(x=True, alpha=0.3)
-        self.zernike_bars = pg.BarGraphItem(x0=0, y=[], height=0.7, width=[], brush="#5b9bd5")
+        self.zernike_plot.showGrid(x=True, alpha=0.15)
+        self.zernike_plot.getAxis("left").setTextPen(style.TEXT)
+        self.zernike_bars = pg.BarGraphItem(
+            x0=0, y=[], height=0.7, width=[], brush=style.ACCENT, pen=None
+        )
         self.zernike_plot.addItem(self.zernike_bars)
 
         self.units_box = QComboBox()
+        self.units_box.setObjectName("pill")
         self.units_box.addItems(list(UNITS))
         self.units_box.setToolTip("Signs and scale as in Zemax")
         self.units_box.currentTextChanged.connect(self._redraw)
@@ -84,6 +155,10 @@ class ResultsView(QWidget):
         self.subtract_tilt_box.toggled.connect(self._redraw)
 
         self.terms_button = QToolButton()
+        self.terms_button.setIcon(style.icon("chevron"))
+        self.terms_button.setIconSize(QSize(11, 11))
+        self.terms_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.terms_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # Arrow last
         self.terms_button.setToolTip("Zernike terms to subtract")
         self.terms_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.terms_button)
@@ -99,36 +174,63 @@ class ResultsView(QWidget):
         self.terms_button.setFixedWidth(self.terms_button.sizeHint().width())
         self.terms_button.setText("Subtract terms")
 
-        self.stats_label = QLabel("No measurement yet")
-        self.focal_length_label = QLabel()
+        self.peak_to_valley = ResultCell("Peak to valley")
+        self.rms = ResultCell("RMS")
+        self.strehl_ratio = ResultCell("Strehl ratio")
+        self.focal_length = ResultCell("Focal length")
+        strip = QFrame()
+        strip.setObjectName("card")
+        strip_layout = QHBoxLayout(strip)
+        strip_layout.setContentsMargins(0, 0, 0, 0)
+        strip_layout.setSpacing(0)
+        for cell, stretch in (
+            (self.peak_to_valley, 4),
+            (self.rms, 4),
+            (self.strehl_ratio, 4),
+            (self.focal_length, 5),
+        ):
+            if strip_layout.count():
+                strip_layout.addWidget(style.rule("columnRule"))
+            cell.setMinimumWidth(110)
+            strip_layout.addWidget(cell, stretch)
+
         self.lens_distance_box = QDoubleSpinBox()
         self.lens_distance_box.setRange(0, 10_000)
         self.lens_distance_box.setDecimals(1)
+        self.lens_distance_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.lens_distance_box.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.lens_distance_box.setFixedWidth(74)
         self.lens_distance_box.setKeyboardTracking(False)
-        self.lens_distance_box.setToolTip("Gap, if the reference is collimated")
+        self.lens_distance_box.setToolTip("Lens to diffuser, if the reference is collimated")
         self.lens_distance_box.valueChanged.connect(self._redraw)
         self.timing_label = QLabel()
+        self.timing_label.setObjectName("muted")
         self.warning_label = QLabel()
-        self.warning_label.setStyleSheet("color: #ff9f43; font-weight: bold")
+        self.warning_label.setObjectName("warning")
 
         controls = QHBoxLayout()
         controls.addWidget(self.units_box)
         controls.addWidget(self.subtract_tilt_box)
         controls.addWidget(self.terms_button)
         controls.addStretch()
-        controls.addWidget(self.timing_label, alignment=Qt.AlignmentFlag.AlignRight)
+        lens_label = QLabel("Lens gap (mm)")
+        lens_label.setObjectName("muted")
+        controls.addWidget(lens_label)
+        controls.addWidget(self.lens_distance_box)
 
-        focal_length_row = QHBoxLayout()
-        focal_length_row.addWidget(self.focal_length_label)
-        focal_length_row.addStretch()
-        focal_length_row.addWidget(QLabel("Lens to diffuser (mm)"))
-        focal_length_row.addWidget(self.lens_distance_box)
+        messages = QHBoxLayout()
+        messages.addWidget(self.warning_label, stretch=1)
+        messages.addWidget(self.timing_label)
 
         plots = QGridLayout()
-        plots.addWidget(self.wavefront_map, 0, 0, 1, 2)
-        plots.addWidget(self.zernike_plot, 0, 2, 1, 2)
-        plots.addWidget(self.x_map, 1, 0, 1, 2)
-        plots.addWidget(self.y_map, 1, 2, 1, 2)
+        plots.setSpacing(8)
+        plots.addWidget(_plot_card(self.wavefront_map, "Wavefront"), 0, 0, 1, 2)
+        self.zernike_unit = QLabel()
+        plots.addWidget(
+            _plot_card(self.zernike_plot, "Zernike coefficients", self.zernike_unit), 0, 2, 1, 2
+        )
+        plots.addWidget(_plot_card(self.x_map, "x displacement"), 1, 0, 1, 2)
+        plots.addWidget(_plot_card(self.y_map, "y displacement"), 1, 2, 1, 2)
         for column in range(4):
             plots.setColumnStretch(column, 1)
         plots.setRowStretch(0, 3)
@@ -136,11 +238,11 @@ class ResultsView(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         layout.addLayout(controls)
-        layout.addWidget(self.stats_label)
-        layout.addLayout(focal_length_row)
-        layout.addWidget(self.warning_label)
+        layout.addWidget(strip)
         layout.addLayout(plots, stretch=1)
+        layout.addLayout(messages)
 
         self._wavefront: Wavefront | None = None
         self._settings: SensorSettings | None = None
@@ -182,14 +284,16 @@ class ResultsView(QWidget):
         rate = "" if rate_hz is None else f",  {rate_hz:.1f} measurements/s"
         self.timing_label.setText(f"{duration_s * 1000:.0f} ms{rate}")
 
-    def _focal_length_text(self) -> str:
+    def _show_focal_length(self) -> None:
         if self._wavefront.displacement.valid_fraction < VALID_WARNING_FRACTION:
-            return "Focal length: unknown, too little of the pattern was tracked"
+            self.focal_length.show_value("—", note="Too little was tracked")
+            return
         length_m = focal_length_m(self._wavefront, self._settings, self.lens_distance_box.value())
         if length_m is None:
-            limit = _format_length(longest_focal_length_m(self._wavefront, self._settings))
-            return f"Focal length: none, or longer than {limit}"
-        return f"Focal length relative to reference: {_format_length(length_m)}"
+            limit = longest_focal_length_m(self._wavefront, self._settings)
+            self.focal_length.show_value("—", note="None, or over " + " ".join(_length(limit)))
+        else:
+            self.focal_length.show_value(*_length(length_m), "Relative to reference")
 
     def _on_terms(self) -> None:
         count = sum(action.isChecked() for action in self.term_actions.values())
@@ -208,18 +312,19 @@ class ResultsView(QWidget):
             subtracted, shown = [*TILT_TERMS, *terms], untilted * scale
         else:
             subtracted, shown = terms, subtract_terms(wavefront.opd_waves, terms) * scale
-        self.wavefront_map.set_map(shown, unit)
+        inside = _inside_circle(shown.shape[0])
+        values = shown[inside]
+        self.wavefront_map.set_map(shown - values.mean(), unit)  # Piston means nothing
         self.x_map.set_map(wavefront.displacement.x_px, "px")
         self.y_map.set_map(wavefront.displacement.y_px, "px")
 
-        inside = _inside_circle(shown.shape[0])
-        values = shown[inside]
-        self.stats_label.setText(
-            f"Peak to valley {np.ptp(values):.3f} {unit}     RMS {values.std():.3f} {unit}     "
-            f"Strehl ratio {strehl_ratio(untilted):.2f}"
+        self.peak_to_valley.show_value(f"{np.ptp(values):.2f}", unit)
+        self.rms.show_value(f"{values.std():.2f}", unit)
+        diameter_mm = wavefront.circle_diameter_mm(self._settings.pixel_size_um)
+        self.strehl_ratio.show_value(
+            f"{strehl_ratio(untilted):.2f}", note=f"Ø {diameter_mm:.2f} mm, no tilt"
         )
-
-        self.focal_length_label.setText(self._focal_length_text())
+        self._show_focal_length()
 
         hidden = {"Piston"}
         hidden |= {ZERNIKE_TERMS[index][2] for index in subtracted}
@@ -231,27 +336,40 @@ class ResultsView(QWidget):
         positions = np.arange(len(bars))
         self.zernike_bars.setOpts(y=positions, width=[value for _, value in bars])
         self.zernike_plot.getAxis("left").setTicks(
-            [[(position, _short_name(name)) for position, (name, _) in zip(positions, bars)]]
+            [[(position, short_name(name)) for position, (name, _) in zip(positions, bars)]]
         )
-        limit = 1.1 * max([abs(value) for _, value in bars] + [1e-3])
+        limit = self._zernike_scale.limit_for(max((abs(value) for _, value in bars), default=0))
         self.zernike_plot.setXRange(-limit, limit, padding=0)
         self.zernike_plot.setYRange(-0.5, max(len(bars), 1) - 0.5, padding=0)
-        self.zernike_plot.setLabel("bottom", f"{unit} RMS")
+        self.zernike_unit.setText(f"{unit} RMS")
 
         self._show_warning()
         self.opd_shown.emit(untilted, self._settings.wavelength_nm)
 
 
-def _format_length(length_m: float) -> str:
-    """Three significant figures, in mm below one metre."""
+def _plot_card(plot: QWidget, title: str, unit_label: QLabel | None = None) -> QFrame:
+    """A card with the title of a plot on the left and its unit on the right."""
+    unit_label = unit_label or plot.unit_label
+    unit_label.setObjectName("muted")
+    heading = QHBoxLayout()
+    heading.addWidget(style.small_capitals(title))
+    heading.addStretch()
+    heading.addWidget(unit_label)
+
+    content = QWidget()
+    layout = QVBoxLayout(content)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(4)
+    layout.addLayout(heading)
+    layout.addWidget(plot, stretch=1)
+    return style.card(content)
+
+
+def _length(length_m: float) -> tuple[str, str]:
+    """Three significant figures, in mm below one metre, and the unit."""
     if abs(length_m) < 1:
-        return f"{length_m * 1000:.3g} mm"
-    return f"{length_m:.3g} m" if abs(length_m) < 1000 else f"{length_m:.0f} m"
-
-
-def _short_name(name: str) -> str:
-    """Abbreviate the longest Zernike names, so that the chart fits a small window."""
-    return name.replace("Secondary", "2nd").replace("stigmatism", "stig.")
+        return f"{length_m * 1000:.3g}", "mm"
+    return (f"{length_m:.3g}" if abs(length_m) < 1000 else f"{length_m:.0f}"), "m"
 
 
 def _inside_circle(side: int) -> np.ndarray:

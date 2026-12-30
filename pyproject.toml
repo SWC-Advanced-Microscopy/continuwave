@@ -37,7 +37,7 @@ build-backend = "setuptools.build_meta"
 include = ["continuwave*"]
 
 [tool.setuptools.package-data]
-continuwave = ["example_images/*.png"]
+continuwave = ["example_images/*.png", "gui/icons/*.svg"]
 
 [tool.ruff]
 line-length = 100

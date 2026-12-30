@@ -7,7 +7,7 @@ This checks the whole system, and calibrates the distance from the diffuser to t
 1. Enter the pixel size, wavelength and diffuser distance.
 2. Send **collimated** light onto the sensor, with no lens, and press **Set reference**.
 3. Add a lens that is wider than the sensor. Centre it roughly and keep it square to the beam.
-4. Enter the gap between the lens and the diffuser in **Lens to diffuser (mm)**.
+4. Enter the gap between the lens and the diffuser in **Lens gap (mm)**.
 5. Press **Measure** and compare the focal length. Diverging lenses give negative values.
 
 Start with long focal lengths (1 m, 500 mm) and then go shorter. In simulations of a 10 mm wide

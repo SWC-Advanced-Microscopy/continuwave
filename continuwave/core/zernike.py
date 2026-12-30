@@ -37,6 +37,11 @@ def zernike_names(count: int) -> list[str]:
     return [name for _, _, name in ZERNIKE_TERMS[:count]]
 
 
+def short_name(name: str) -> str:
+    """Abbreviate the longest names, for where there is little room."""
+    return name.replace("Secondary", "2nd").replace("stigmatism", "stig.")
+
+
 def zernike_polynomial(n: int, m: int, radius: np.ndarray, angle: np.ndarray) -> np.ndarray:
     """Value of the polynomial of radial order ``n`` and azimuthal order ``m``."""
     to_unit_rms = math.sqrt((n + 1) * (1 if m == 0 else 2))

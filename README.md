@@ -45,8 +45,16 @@ on this computer (through `~/.raycrafter/agent_link.json`), unless that was star
 3. Change the optics, then press **Measure** or **Live**.
 
 Signs and Zernike coefficients (waves RMS, Noll's order) are Zemax's, so they can be compared with
-Zemax and RayCrafter. Terms such as tilt or defocus can be subtracted. The Strehl ratio is always shown without
-tilt. **PSF** shows the focal spot the wavefront would give in an objective whose pupil it fills.
+Zemax and RayCrafter. Terms such as tilt or defocus can be subtracted. The Strehl ratio is always
+shown without tilt. **PSF** shows the focal spot the wavefront would give in an objective whose
+pupil it fills.
+
+The Zernike terms and the Strehl ratio are for the largest circle in the analysed area, whose diameter
+is shown. Aberrations shrink quickly with its size, so:
+
+- Use a **region of interest** that matches the part of the beam your optics use, such as the back
+  aperture of the objective.
+- Only compare results from regions of the same size. The focal length hardly depends on it.
 
 The focal length is that of whatever was added since the reference: positive if it converges the
 light. If the lens is not right at the diffuser, use a collimated reference and enter the gap.

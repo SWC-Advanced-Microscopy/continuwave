@@ -16,8 +16,7 @@ def _focus_distance_m(
     Light that converges to a focus at distance R has a path difference of r^2 / (2 R). The defocus
     term contributes 2 sqrt(3) x defocus x (r / a)^2, where a is the radius of the circle.
     """
-    side_px = wavefront.opd_waves.shape[0] * wavefront.displacement.spacing_px
-    radius_m = side_px / 2 * settings.pixel_size_um * 1e-6
+    radius_m = wavefront.circle_diameter_mm(settings.pixel_size_um) / 2 / 1000
     return radius_m**2 / (4 * np.sqrt(3) * settings.wavelength_nm * 1e-9 * defocus_waves)
 
 

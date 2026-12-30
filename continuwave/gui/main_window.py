@@ -6,14 +6,22 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence
-from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QSplitter
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QSizePolicy,
+    QSplitter,
+    QWidget,
+)
 
 from continuwave.core import files
 from continuwave.core.cameras import Camera, SimulatedCamera, list_cameras
 from continuwave.core.sensor import SensorSettings, square_crop
 from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
+from continuwave.gui import style
 from continuwave.gui.live_view import LiveView
 from continuwave.gui.psf_window import PsfWindow
 from continuwave.gui.results_view import ResultsView
@@ -68,11 +76,13 @@ class MainWindow(QMainWindow):
         ):
             splitter.addWidget(widget)
             splitter.setStretchFactor(splitter.count() - 1, stretch)
-        splitter.setSizes([250, 500, 700])
+        splitter.setHandleWidth(10)
+        splitter.setSizes([290, 480, 700])
         splitter.setChildrenCollapsible(False)
-        splitter.setContentsMargins(6, 0, 6, 0)
+        splitter.setContentsMargins(14, 12, 14, 8)
         self.setCentralWidget(splitter)
-        self.resize(1450, 820)
+        self.resize(1480, 880)
+        self.setMinimumWidth(1230)  # Below this some controls overlap
 
         self.psf_window = PsfWindow(self)
         self.psf_window.set_wavelength(settings.wavelength_nm)
@@ -114,10 +124,15 @@ class MainWindow(QMainWindow):
     def _make_actions(self) -> None:
         toolbar = self.addToolBar("Actions")
         toolbar.setMovable(False)
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
-        def add(text: str, shortcut: str, slot, checkable: bool = False) -> QAction:
-            action = QAction(text, self)
+        toolbar.setIconSize(QSize(16, 16))
+        wordmark = QLabel("ContinuWave")
+        wordmark.setObjectName("wordmark")
+        toolbar.addWidget(wordmark)
+
+        def add(text: str, icon_name: str, shortcut: str, slot, checkable: bool = False) -> QAction:
+            action = QAction(style.icon(icon_name), text, self)
             action.setShortcut(QKeySequence(shortcut))
             action.setToolTip(f"{text} ({action.shortcut().toString()})")
             action.setCheckable(checkable)
@@ -125,17 +140,24 @@ class MainWindow(QMainWindow):
             toolbar.addAction(action)
             return action
 
-        self.set_reference_action = add("Set reference", "R", lambda: self.set_reference())
-        self.clear_reference_action = add("Clear reference", "Shift+R", self.clear_reference)
-        self.measure_action = add("Measure", "M", lambda: self.measure())
-        self.live_action = add("Live", "L", self._on_live, checkable=True)
+        self.set_reference_action = add(
+            "Set reference", "reference", "R", lambda: self.set_reference()
+        )
+        self.clear_reference_action = add("Clear", "clear", "Shift+R", self.clear_reference)
+        self.measure_action = add("Measure", "measure", "M", lambda: self.measure())
+        self.live_action = add("Live", "live", "L", self._on_live, checkable=True)
+        toolbar.widgetForAction(self.live_action).setObjectName("live")
+        toolbar.widgetForAction(self.measure_action).setObjectName("primary")
+        self.clear_reference_action.setToolTip("Clear reference (Shift+R)")
         toolbar.addSeparator()
-        self.video_action = add("Stop video", "V", self._toggle_video)
+        self.video_action = add("Stop video", "video", "V", self._toggle_video)
         toolbar.addSeparator()
-        self.psf_action = add("PSF", "P", self.psf_window.show)
-        toolbar.addSeparator()
-        self.save_action = add("Save", "Ctrl+S", self._ask_save)
-        self.load_action = add("Load", "Ctrl+O", self._ask_load)
+        self.psf_action = add("PSF", "psf", "P", self.psf_window.show)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+        self.save_action = add("Save", "save", "Ctrl+S", self._ask_save)
+        self.load_action = add("Load", "load", "Ctrl+O", self._ask_load)
 
     # Camera
 
