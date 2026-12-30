@@ -17,10 +17,16 @@ from continuwave.core.diffuser import (
 )
 from continuwave.core.raycrafter_link import TracedDesign, watch_window
 from continuwave.core.sensor import SensorSettings
+from continuwave.core.sensor_placement import (
+    SensorPlacement,
+    facing,
+    front_z_mm,
+    rays_on_chip,
+)
 
 NOISE_FRAMES = 4  # Precomputed, so that playing them costs little
 FRAME_RATE_HZ = 30.0
-LARGEST_SIDE_PX = 6000
+SMALLEST_SIDE_PX, LARGEST_SIDE_PX = 64, 6000
 LIT_WARNING_FRACTION = 0.9  # Warn if less of the chip has light on it
 VIRTUAL_SIDE_PX = 1024
 COLLIMATED = "Collimated light"
@@ -92,7 +98,7 @@ class SimulatedDiffuserCamera(Camera):
                     self.has_no_image = False
                     if lit < LIT_WARNING_FRACTION:
                         self.message = (f"{self.message}. " if self.message else "") + (
-                            f"Light fills only {lit:.0%} of the chip. Make the detector smaller, "
+                            f"Light fills only {lit:.0%} of the chip. Use fewer pixels, "
                             "or put a region of interest inside the light"
                         )
                 except ValueError as error:
@@ -187,10 +193,15 @@ class VirtualOpticsCamera(SimulatedDiffuserCamera):
 
 
 class RayCrafterCamera(SimulatedDiffuserCamera):
-    """The detector of the design in the open RayCrafter window, behind a simulated diffuser.
+    """A simulated sensor in the light of the design in the open RayCrafter window.
 
     The design is only read, never changed. RayCrafter runs in a process of its own, because it
     takes long to load and would hold up the window.
+
+    Attributes
+    ----------
+    chip_px : tuple of int
+        Width and height of the chip.
     """
 
     name = "RayCrafter"
@@ -201,6 +212,8 @@ class RayCrafterCamera(SimulatedDiffuserCamera):
         self.message = "Loading RayCrafter (slow the first time)"
         self._design: TracedDesign | None = None
         self._design_number = 0
+        self.chip_px = (1024, 1024)
+        self._placements: dict[int, SensorPlacement] = {}  # By field, so that each keeps its own
         context = multiprocessing.get_context("spawn")
         self._connection, far_end = context.Pipe()
         self._process = context.Process(
@@ -208,6 +221,26 @@ class RayCrafterCamera(SimulatedDiffuserCamera):
         )
         self._process.start()
         far_end.close()
+
+    @property
+    def field_index(self) -> int | None:
+        """The field that is selected in RayCrafter, or None if there is no design."""
+        return None if self._design is None else self._design.field_index
+
+    @property
+    def placement(self) -> SensorPlacement:
+        """Where the sensor stands for the selected field."""
+        return self._placements.get(self.field_index, SensorPlacement())
+
+    @placement.setter
+    def placement(self, placement: SensorPlacement) -> None:
+        if self.field_index is not None:
+            self._placements[self.field_index] = placement
+
+    def face_beam(self) -> None:
+        """Centre the sensor on the beam as it is now, and square to it. It then stays there."""
+        if self._design is not None:
+            self.placement = facing(self._design.central_ray, self.placement.offset_z_mm)
 
     def latest_frame(self) -> np.ndarray | None:
         """A new frame of the design as it is now."""
@@ -229,23 +262,15 @@ class RayCrafterCamera(SimulatedDiffuserCamera):
         self._process.terminate()  # Not waited for: that could hold up the window
 
     def _chip_shape(self) -> tuple[int, int]:
-        shape = tuple(
-            round(size_mm * 1000 / self._settings.pixel_size_um)
-            for size_mm in (self._design.height_mm, self._design.width_mm)
-        )
-        if not 64 <= min(shape) <= max(shape) <= LARGEST_SIDE_PX:
-            raise ValueError(
-                f"The detector would have {shape[1]} x {shape[0]} pixels: "
-                "check its size and the pixel size"
-            )
-        return shape
+        width_px, height_px = self.chip_px
+        return height_px, width_px
 
     def _light_key(self) -> object:
         if self._design is None:
             return None
         if self.scene == COLLIMATED:
-            return self.scene, self._design.width_mm, self._design.height_mm
-        return self._design_number
+            return self.scene, self.chip_px
+        return self._design_number, self.chip_px, self.placement
 
     def _arriving_rays(self) -> tuple[ArrivingRays, str]:
         if self.scene == COLLIMATED:
@@ -253,13 +278,16 @@ class RayCrafterCamera(SimulatedDiffuserCamera):
                 "For the reference only: this light has not passed the lenses. "
                 f'Then change the scene to "{self.scenes[0]}"'
             )
-        design = self._design
-        if design.room_mm < self._settings.diffuser_distance_mm:
+        design, settings = self._design, self._settings
+        width_mm, height_mm = (side * settings.pixel_size_um / 1000 for side in self.chip_px)
+        room_mm = design.room_mm + front_z_mm(
+            self.placement, width_mm, height_mm, settings.diffuser_distance_mm
+        )
+        if room_mm < 0:
             raise ValueError(
-                f"No room for the diffuser: the last element is {design.room_mm:.1f} mm "
-                "from the detector"
+                f"No room for the diffuser: it would reach {-room_mm:.1f} mm into the last element"
             )
         message = ""
-        if abs(design.wavelength_nm - self._settings.wavelength_nm) > 0.5:
+        if abs(design.wavelength_nm - settings.wavelength_nm) > 0.5:
             message = f"RayCrafter's light is {design.wavelength_nm:.0f} nm: set that here too"
-        return design.rays, message
+        return rays_on_chip(design.rays, self.placement), message

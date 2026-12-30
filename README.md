@@ -31,8 +31,9 @@ but not yet with a real camera**.
 
 ### With RayCrafter
 
-A rectangular detector in your RayCrafter design becomes the camera chip, and ContinuWave simulates
-the diffuser in front of it. Run `uv sync --extra basler --extra raycrafter`, start both programs in
+ContinuWave simulates a camera chip with a diffuser in the light of your RayCrafter design. You choose
+its size, place and angle, so that it can also [face a scanned
+beam](docs/working_without_a_camera.md#placing-the-sensor). Run `uv sync --extra basler --extra raycrafter`, start both programs in
 any order, from any terminal, and choose the **RayCrafter** camera. It finds the window opened last
 on this computer (through `~/.raycrafter/agent_link.json`), unless that was started with
 `--no-agent-link`.
@@ -54,6 +55,7 @@ is shown. Aberrations shrink quickly with its size, so:
 
 - Use a **region of interest** that matches the part of the beam your optics use, such as the back
   aperture of the objective.
+- Keep that circle inside the light. If more than 8% of it is dark there is no result.
 - Only compare results from regions of the same size. The focal length hardly depends on it.
 
 The focal length is that of whatever was added since the reference: positive if it converges the

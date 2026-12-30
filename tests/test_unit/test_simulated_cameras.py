@@ -8,6 +8,7 @@ import pytest
 from continuwave.core.diffuser import ArrivingRays, SimulatedDiffuser
 from continuwave.core.focal_length import focal_length_m
 from continuwave.core.sensor import SensorSettings, WavefrontSensor
+from continuwave.core.sensor_placement import SensorPlacement
 from continuwave.core.simulated_cameras import (
     COLLIMATED,
     RayCrafterCamera,
@@ -151,22 +152,6 @@ def test_strong_tilt_is_followed(focal_length_mm):
         assert wavefront.displacement.valid_fraction > 0.95
 
 
-@pytest.fixture
-def raycrafter_window(tmp_path):
-    """RayCrafter's own link, as its window runs it, around a design without a window."""
-    pytest.importorskip("raycrafter")
-    from raycrafter.control.link import LinkServer
-    from raycrafter.control.tools import DesignTools
-    from raycrafter.core.model import OpticalModel
-
-    tools = DesignTools(OpticalModel(empty=True))
-    endpoint = tmp_path / "link.json"
-    server = LinkServer(lambda name, arguments: getattr(tools, name)(**arguments), endpoint)
-    server.start()
-    yield tools, endpoint
-    server.stop()
-
-
 def test_raycrafter_design(raycrafter_window):
     """The focal length of a RayCrafter lens is measured, and follows changes to the design."""
     tools, endpoint = raycrafter_window
@@ -174,25 +159,19 @@ def test_raycrafter_design(raycrafter_window):
     try:
         camera.set_geometry(SETTINGS)
         camera.start()
-        wait_for_message(camera, "Put a detector")
-
         tools.set_field(0, diameter_mm=20, wavelength_nm=635)
         tools.add_paraxial_lens(focal_length_mm=300, front_z_mm=50)
         tools.set_image_z(50 + 60)
-        tools.set_detector(width_mm=5, height_mm=5)
         sensor = sensor_with_reference(camera, "RayCrafter design")
-        # The diffuser is 16 mm in front of the detector, which is 60 mm behind the lens
+        # The diffuser is 16 mm in front of the chip, which is 60 mm behind the lens
         measured_m = focal_length_m(sensor.measure(wait_for_frame(camera)), SETTINGS, 60 - 16)
         assert measured_m == pytest.approx(0.3, rel=0.005)
 
-        # The chip follows the detector in collimated light too
         camera.scene = COLLIMATED
-        tools.set_detector(width_mm=200, height_mm=200)
-        wait_for_message(camera, "40000 x 40000 pixels")
-        tools.set_detector(width_mm=4, height_mm=3)
+        camera.chip_px = (800, 600)
         assert wait_for_frame(camera).shape == (600, 800)
         assert "reference only" in camera.message
-        tools.set_detector(width_mm=30, height_mm=30)  # The beam is 20 mm wide
+        camera.chip_px = (4000, 4000)  # 20 mm, wider than the beam is by then
         camera.scene = "RayCrafter design"
         wait_for_message(camera, "of the chip")
         camera.set_geometry(SensorSettings(diffuser_distance_mm=16, wavelength_nm=920))
@@ -204,6 +183,48 @@ def test_raycrafter_design(raycrafter_window):
         wait_for_message(camera, "No room for the diffuser")
         tools.set_image_z(50 + 300)
         wait_for_message(camera, "focus is too close")
+    finally:
+        camera.close()
+
+
+def test_each_field_keeps_its_placement(raycrafter_window):
+    """The sensor faces the beam it was put in, and stays there when the design changes."""
+    tools, endpoint = raycrafter_window
+    camera = RayCrafterCamera(str(endpoint))
+    try:
+        camera.set_geometry(SETTINGS)
+        camera.start()
+        tools.set_field(0, diameter_mm=20, wavelength_nm=635)
+        tools.add_field()
+        tools.set_field(1, angle_deg=10, diameter_mm=20, wavelength_nm=635)
+        tools.set_image_z(60)
+
+        def select(index):
+            tools.select_field(index)
+            end = time.monotonic() + 20
+            while camera.field_index != index:
+                assert time.monotonic() < end
+                camera.latest_frame()
+                time.sleep(0.01)
+
+        select(1)
+        camera.face_beam()
+        placed = camera.placement
+        assert placed.tilt_x_deg == pytest.approx(-10) and placed.offset_y_mm > 1
+        sensor = sensor_with_reference(camera, "RayCrafter design")
+        zernikes = sensor.measure(wait_for_frame(camera)).zernike_waves
+        np.testing.assert_allclose(zernikes, 0, atol=0.01)
+
+        select(0)
+        assert camera.placement == SensorPlacement()
+        select(1)
+        tools.set_field(1, angle_deg=9.9)
+        time.sleep(1)
+        zernikes = sensor.measure(wait_for_frame(camera)).zernike_waves
+        assert camera.placement == placed
+        # A tilt a has a / 2 x the radius of the circle in waves RMS
+        tilt_waves = np.radians(0.1) * 1024 * 5e-3 / 4 / 635e-6
+        assert np.hypot(*zernikes[1:3]) == pytest.approx(tilt_waves, rel=0.02)
     finally:
         camera.close()
 

@@ -20,7 +20,14 @@ from PyQt6.QtWidgets import (
 from continuwave.core import files
 from continuwave.core.cameras import Camera, SimulatedCamera, list_cameras
 from continuwave.core.sensor import SensorSettings, square_crop
-from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
+from continuwave.core.sensor_placement import SensorPlacement
+from continuwave.core.simulated_cameras import (
+    LARGEST_SIDE_PX,
+    SMALLEST_SIDE_PX,
+    RayCrafterCamera,
+    VirtualOptics,
+    VirtualOpticsCamera,
+)
 from continuwave.gui import style
 from continuwave.gui.live_view import LiveView
 from continuwave.gui.psf_window import PsfWindow
@@ -111,6 +118,9 @@ class MainWindow(QMainWindow):
         self.settings_panel.camera_changed.connect(self._on_camera_changed)
         self.settings_panel.scene_box.currentTextChanged.connect(self._on_scene)
         self.settings_panel.optics_changed.connect(self._on_optics)
+        self.settings_panel.chip_changed.connect(self._on_chip)
+        self.settings_panel.placement_changed.connect(self._on_placement)
+        self.settings_panel.face_beam_requested.connect(self._on_face_beam)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll_camera)
@@ -171,6 +181,7 @@ class MainWindow(QMainWindow):
             self._close_camera()
             self.camera = SimulatedCamera()
         self._restore_camera_settings()
+        self._shown_field: int | None = None  # Whose placement of the sensor is in the panel
         self.settings_panel.show_camera(self.camera)
         self.camera.set_geometry(self.settings_panel.settings())
         self.video_running = False
@@ -186,6 +197,16 @@ class MainWindow(QMainWindow):
             pass  # Never stored, or the file was damaged: keep the camera's own values
         except Exception as error:  # Camera drivers raise their own types
             self._report(f"Camera: {error}")
+
+        if isinstance(self.camera, RayCrafterCamera):
+            stored = self._stored.get("simulated_chip_px")
+            if (
+                isinstance(stored, list)
+                and len(stored) == 2
+                and all(type(side) is int for side in stored)
+                and SMALLEST_SIDE_PX <= min(stored) <= max(stored) <= LARGEST_SIDE_PX
+            ):
+                self.camera.chip_px = tuple(stored)
 
     def start_video(self) -> None:
         """Show frames from the camera."""
@@ -231,6 +252,7 @@ class MainWindow(QMainWindow):
             self.live_action.setChecked(False)
             self.stop_video()
             return
+        self._follow_field()
         state = (self.camera.message, self.camera.has_no_image)
         if state != self._camera_state:
             self._show_camera_state(*state)
@@ -378,6 +400,29 @@ class MainWindow(QMainWindow):
     def _on_optics(self, optics: VirtualOptics) -> None:
         if isinstance(self.camera, VirtualOpticsCamera):
             self.camera.optics = optics
+
+    def _on_chip(self, chip_px: tuple[int, int]) -> None:
+        if isinstance(self.camera, RayCrafterCamera):
+            self.camera.chip_px = chip_px
+            self._stored["simulated_chip_px"] = list(chip_px)
+            self._save_settings()
+
+    def _on_placement(self, placement: SensorPlacement) -> None:
+        if isinstance(self.camera, RayCrafterCamera):
+            self.camera.placement = placement
+
+    def _on_face_beam(self) -> None:
+        if isinstance(self.camera, RayCrafterCamera):
+            self.camera.face_beam()
+            self.settings_panel.show_placement(self.camera.field_index, self.camera.placement)
+
+    def _follow_field(self) -> None:
+        """Show the placement for the field that is now selected in RayCrafter."""
+        if not isinstance(self.camera, RayCrafterCamera):
+            return
+        if self.camera.field_index != self._shown_field:
+            self._shown_field = self.camera.field_index
+            self.settings_panel.show_placement(self._shown_field, self.camera.placement)
 
     def _save_settings(self) -> None:
         try:

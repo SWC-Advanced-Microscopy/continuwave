@@ -25,7 +25,8 @@ The rules below are the basics of those of [RayCrafter](https://github.com/raycr
 ```
 continuwave/core/   registration, integration, smooth_movement, zernike, sensor (ties them together),
                     cameras, files, psf (Strehl ratio and focal spot), focal_length, diffuser and
-                    simulated_cameras (known optics), raycrafter_link
+                    simulated_cameras (known optics), raycrafter_link, sensor_placement (the
+                    simulated chip at any place and angle)
 continuwave/gui/    PyQt6 + pyqtgraph application
 benchmarks/         the same image pairs timed in MATLAB and in Python
 tests/              test_unit (fast, no display), test_integration (GUI, headless)
@@ -93,4 +94,7 @@ tests/              test_unit (fast, no display), test_integration (GUI, headles
   the phase), Zernike terms in Noll's order with an RMS of 1. Not the MATLAB version's convention.
 - **Files are named `dws_...` and laid out as in MATLAB**, so that both programs can read them.
 - **RayCrafter runs in a process of its own** (`raycrafter_link.watch_window`), because it takes long
-  to load. ContinuWave only reads its design. The diffuser exists only here.
+  to load. ContinuWave only reads its design. The sensor exists only here: a detector in the design is
+  ignored, so that the size of the chip is set in one place, and it can stand anywhere.
+- **No result from a circle that is partly dark** (`registration.MOST_DARK_FRACTION`). There is no pattern
+  to follow in the dark, and what was "tracked" there once turned a Strehl ratio of 0.85 into 0.

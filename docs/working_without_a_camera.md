@@ -16,16 +16,30 @@ The last two simulate the diffuser. Its distance from the chip and the pixel siz
 
 Install it with `uv sync --extra raycrafter` (add `--extra basler` to keep the camera driver). Then:
 
-1. Open a design in RayCrafter and put a **rectangular detector** on the image plane. It is the
-   camera chip. Leave room in front of it for the diffuser, which exists only in ContinuWave.
+1. Open a design in RayCrafter, with its image plane where the sensor should be. Leave room in front
+   of it for the diffuser. The sensor exists only in ContinuWave: a detector in the design is ignored.
 2. In ContinuWave choose the **RayCrafter** camera. The first start can take a minute.
 3. Set the same wavelength in both programs.
 4. With the scene **Collimated light**, press **Set reference**. Or use the design itself as the
    reference: set it, and then change something in RayCrafter.
 5. Choose the scene **RayCrafter design** and press **Live**. Changes in RayCrafter show at once.
 
-ContinuWave only reads the design. It follows the rays of the selected field to the detector, and
-back from there to where the diffuser would be.
+ContinuWave only reads the design. It follows the rays of the selected field to the image plane, on
+or back from there to the chip, and back to where the diffuser would be.
+
+### Placing the sensor
+
+Under **Sensor in the design** you set the size of the chip and where it stands:
+
+- **Offsets** are of the chip's centre, from where the axis meets the image plane. Positive z is
+  further along the light.
+- **Tilts** turn the chip about its centre, about x and then about y, by the right-hand rule.
+- **Face the beam** centres the chip on the beam of the selected field and turns it square to it. It
+  then stays there, so that changes to the design move the beam and not the sensor.
+
+A beam at a large angle can only be measured by a sensor that is turned towards it. Every field keeps
+its own placement, by its number, until you close the camera. Select another field in RayCrafter to
+go from one scan angle to the next.
 
 ### Comparing with RayCrafter's Zernike coefficients
 
