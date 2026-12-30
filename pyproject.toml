@@ -44,5 +44,9 @@ lint.select = ["E", "F", "I"]
 max-line-length = 120
 
 [tool.pytest.ini_options]
-filterwarnings = ["error"]
+filterwarnings = [
+  "error",
+  # pypylon's compiled modules raise this while loading, and crash Python if it becomes an error
+  "ignore:builtin type .* has no __module__ attribute:DeprecationWarning",
+]
 testpaths = ["tests"]
