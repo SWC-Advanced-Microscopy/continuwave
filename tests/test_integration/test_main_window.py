@@ -12,13 +12,17 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from continuwave.core import files  # noqa: E402
 from continuwave.core.sensor import Region  # noqa: E402
-from continuwave.core.simulated_cameras import VirtualOptics  # noqa: E402
+from continuwave.core.simulated_cameras import RayCrafterCamera, VirtualOptics  # noqa: E402
+from continuwave.gui import style  # noqa: E402
 from continuwave.gui.main_window import MainWindow  # noqa: E402
+from continuwave.gui.results_view import SteadyScale  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def app():
-    return QApplication.instance() or QApplication([])
+    application = QApplication.instance() or QApplication([])
+    style.apply(application)
+    return application
 
 
 @pytest.fixture
@@ -68,7 +72,7 @@ def test_measure_save_and_load(window, tmp_path):
     take_reference(window)
     check_lens(measure(window))
     assert window.results_view.wavefront_map.image_item.image is not None
-    assert "Peak to valley" in window.results_view.stats_label.text()
+    assert float(window.results_view.peak_to_valley.value()) > 1
     assert len(window.results_view.zernike_bars.opts["width"]) == 14
     window.results_view.subtract_tilt_box.setChecked(True)
     window.results_view.units_box.setCurrentText("waves")
@@ -141,13 +145,13 @@ def test_subtracted_terms_strehl_and_psf(window):
     window.psf_action.trigger()
     measure(window)
     results, psf = window.results_view, window.psf_window
-    assert "Strehl ratio 0.0" in results.stats_label.text()
+    assert float(results.strehl_ratio.value()) < 0.1
 
     results.subtract_tilt_box.setChecked(True)
     results.term_actions[3].trigger()  # Defocus
     assert results.terms_button.text() == "Subtract terms (1)"
     assert len(results.zernike_bars.opts["width"]) == 11
-    strehl = float(results.stats_label.text().split()[-1])
+    strehl = float(results.strehl_ratio.value())
     assert strehl > 0.9
 
     def shown_peak():
@@ -170,15 +174,15 @@ def test_focal_length(window):
     """The example lens converges the light: 0.864 waves RMS over a radius of 2.56 mm is 1.72 m."""
     take_reference(window)
     measure(window)
-    label = window.results_view.focal_length_label
-    assert float(label.text().split()[-2]) == pytest.approx(1.72, abs=0.08)
+    cell = window.results_view.focal_length
+    assert float(cell.value()) == pytest.approx(1.72, abs=0.08)
 
     window.results_view.lens_distance_box.setValue(500)
-    assert float(label.text().split()[-2]) == pytest.approx(2.22, abs=0.08)
+    assert float(cell.value()) == pytest.approx(2.22, abs=0.08)
 
     set_scene(window, "reference")
     measure(window)
-    assert "none, or longer than" in label.text()
+    assert cell.value() == "—"
 
 
 def test_saved_region_camera_and_time_are_restored(window, tmp_path):
@@ -265,8 +269,8 @@ def test_virtual_optics(window):
     panel.focal_length_box.setValue(500)
     wait_for_new_optics()
     measure(window)
-    text = window.results_view.focal_length_label.text()
-    assert float(text.split()[-2]) == pytest.approx(500, rel=0.01) and text.endswith("mm")
+    cell = window.results_view.focal_length
+    assert float(cell.value()) == pytest.approx(500, rel=0.01) and cell.unit() == "mm"
 
     panel.boxes["diffuser_distance_mm"].setValue(20)
     assert window.reference is None
@@ -357,3 +361,42 @@ def test_loading_a_file_while_the_camera_has_no_image(window, tmp_path):
     window.start_video()
     wait_until(lambda: window.frame is None)
     assert "focus is too close" in window.live_view.message_label.text()
+
+
+def test_wavefront_map_is_centred_on_zero(window):
+    """Piston cannot be measured, so it must not colour the map."""
+    take_reference(window)
+    measure(window)
+    window.results_view.term_actions[3].trigger()  # Defocus, whose removal shifts the mean
+    shown = window.results_view.wavefront_map.image_item.image
+    axis = np.linspace(-1, 1, shown.shape[0])
+    assert abs(shown[np.hypot(*np.meshgrid(axis, axis)) < 1].mean()) < 0.01
+
+
+def test_scale_stays_put_while_values_flicker():
+    scale = SteadyScale()
+    first = scale.limit_for(4.0)
+    assert {scale.limit_for(value) for value in (4.3, 3.7, 4.1, 3.0)} == {first}
+    assert scale.limit_for(9.0) >= 9.0  # Nothing goes beyond the scale
+    assert scale.limit_for(1.0) < 2.0
+
+
+def test_drop_downs_show_their_whole_text(window):
+    panel = window.settings_panel
+    panel.camera_box.addItem("Basler acA4112-20um (24012345)")
+    for camera in ("Virtual optics", "Example images"):
+        window._on_camera_selected(camera)
+        for box in (panel.camera_box, panel.scene_box, panel.aberration_box):
+            assert box.width() >= box.sizeHint().width()
+    panel.scene_box.addItems(RayCrafterCamera.scenes)
+    assert panel.scene_box.width() >= panel.scene_box.sizeHint().width()
+
+
+def test_strehl_ratio_says_which_circle_it_is_for(window):
+    take_reference(window)
+    measure(window)
+    cell = window.results_view.strehl_ratio
+    assert "5.12 mm" in cell.note()  # 1024 pixels of 5 um
+    window.live_view.set_region(Region(200, 200, 512))
+    measure(window)
+    assert "2.56 mm" in cell.note()

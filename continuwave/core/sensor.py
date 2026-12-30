@@ -60,6 +60,10 @@ class Wavefront:
     zernike_waves: np.ndarray  # RMS of each of the ZERNIKE_TERMS, with its sign
     zernike_names: list[str] = field(default_factory=list)
 
+    def circle_diameter_mm(self, pixel_size_um: float) -> float:
+        """Diameter of the circle that the Zernike terms and the Strehl ratio are for."""
+        return self.opd_waves.shape[0] * self.displacement.spacing_px * pixel_size_um / 1000
+
 
 def square_crop(image: np.ndarray) -> np.ndarray:
     """Return the central square of an image. Zernike polynomials need a circular pupil."""

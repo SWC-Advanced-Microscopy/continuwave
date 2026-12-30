@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 
 from continuwave.core.psf import PointSpreadFunction, point_spread_function
 from continuwave.core.zernike import ZERNIKE_TERMS, zernike_surface
+from continuwave.gui import style
 
 MEASURED = "Measured wavefront"
 UPDATE_INTERVAL_MS = 150  # Live measurements redraw the window no more often than this
@@ -26,6 +27,8 @@ class PsfWindow(QWidget):
 
     def __init__(self, parent: QWidget):
         super().__init__(parent, Qt.WindowType.Window)
+        self.setObjectName("window")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setWindowTitle("Point spread function")
         self._opd: np.ndarray | None = None
         self._opd_wavelength_nm = 0.0  # That of the measurement
@@ -59,9 +62,10 @@ class PsfWindow(QWidget):
             [self._add_section(graphics, row, column) for column in range(3)] for row in range(2)
         ]
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.addLayout(controls)
         layout.addWidget(self.message_label)
-        layout.addWidget(graphics, stretch=1)
+        layout.addWidget(style.card(graphics), stretch=1)
         self.resize(950, 700)
 
         self._timer = QTimer(self)
@@ -140,7 +144,7 @@ class PsfWindow(QWidget):
         plot.setLabel("bottom", ("x", "x", "y")[column] + " (µm)")
         plot.setLabel("left", ("y", "z", "z")[column] + " (µm)")
         image = pg.ImageItem()
-        image.setColorMap(pg.colormap.get("inferno"))
+        image.setColorMap(style.intensity_colours())
         plot.addItem(image)
         return plot, image
 
@@ -149,6 +153,7 @@ class PsfWindow(QWidget):
     ) -> QDoubleSpinBox:
         box = QDoubleSpinBox()
         box.setRange(low, high)
+        box.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         box.setSingleStep(step)
         box.setValue(value)
         box.setKeyboardTracking(False)

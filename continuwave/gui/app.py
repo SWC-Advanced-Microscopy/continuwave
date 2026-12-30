@@ -5,6 +5,7 @@ import sys
 
 from PyQt6.QtWidgets import QApplication
 
+from continuwave.gui import style
 from continuwave.gui.main_window import MainWindow
 
 
@@ -15,7 +16,7 @@ def main() -> None:
     arguments, qt_arguments = parser.parse_known_args()
 
     app = QApplication(sys.argv[:1] + qt_arguments)
-    app.setStyle("Fusion")
+    style.apply(app)
     window = MainWindow(simulated=arguments.simulated)
     window.show()
     sys.exit(app.exec())
