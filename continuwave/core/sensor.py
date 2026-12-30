@@ -6,7 +6,7 @@ import numpy as np
 
 from continuwave.core.integration import integrate_gradient
 from continuwave.core.registration import Displacement, PatternTracker
-from continuwave.core.zernike import fit_zernikes, zernike_names
+from continuwave.core.zernike import ZERNIKE_TERMS, fit_zernikes, zernike_names
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,17 @@ class SensorSettings:
     grid_points: int = 64  # Points along each side of the wavefront
     zernike_count: int = 13
     remove_shift: bool = False  # Remove an overall movement of the pattern (loses the tilt)
+
+
+# Lowest and highest value that each number may have
+SETTING_LIMITS = {
+    "pixel_size_um": (0.1, 100),
+    "wavelength_nm": (200, 2000),
+    "diffuser_distance_mm": (0.1, 1000),
+    "frame_scale": (0.05, 1),
+    "grid_points": (8, 256),
+    "zernike_count": (1, len(ZERNIKE_TERMS)),
+}
 
 
 @dataclass(frozen=True)

@@ -19,6 +19,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "pre-commit"]
 basler = ["pypylon"]
+# Simulates the sensor behind the optics of RayCrafter's open window. Without the limit on numba, a
+# NumPy that is too new for it makes the installer choose an old numba that does not work.
+raycrafter = ["RayCrafter>=0.1.10", "numba>=0.68"]
 
 [project.scripts]
 continuwave = "continuwave.gui.app:main"
@@ -48,5 +51,7 @@ filterwarnings = [
   "error",
   # pypylon's compiled modules raise this while loading, and crash Python if it becomes an error
   "ignore:builtin type .* has no __module__ attribute:DeprecationWarning",
+  # RayCrafter's dependencies (numba and others) raise these; they are not ours to fix
+  "ignore:The 'generic' unit for NumPy timedelta:DeprecationWarning",
 ]
 testpaths = ["tests"]

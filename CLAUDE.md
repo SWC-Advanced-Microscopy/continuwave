@@ -23,7 +23,9 @@ The rules below are the basics of those of [RayCrafter](https://github.com/raycr
 - **File size.** Aim for files under about 1000 lines.
 
 ```
-continuwave/core/   registration, integration, zernike, sensor (ties them together), cameras, files
+continuwave/core/   registration, integration, smooth_movement, zernike, sensor (ties them together),
+                    cameras, files, psf (Strehl ratio and focal spot), focal_length, diffuser and
+                    simulated_cameras (known optics), raycrafter_link
 continuwave/gui/    PyQt6 + pyqtgraph application
 benchmarks/         the same image pairs timed in MATLAB and in Python
 tests/              test_unit (fast, no display), test_integration (GUI, headless)
@@ -54,7 +56,8 @@ tests/              test_unit (fast, no display), test_integration (GUI, headles
   needs at least one check against a known value.
 - A bug fix comes with a test that would have caught the bug.
 - A change to registration or integration is also run through `benchmarks/` (speed and accuracy).
-- There may be no camera on the machine: use the simulated one, and say that hardware is untested.
+- There may be no camera on the machine: use the simulated one, and Basler's emulated cameras
+  (`PYLON_CAMEMU`, as in `test_basler.py`) for the driver code. Say that hardware is untested.
 
 
 # Workflow
@@ -79,8 +82,11 @@ tests/              test_unit (fast, no display), test_integration (GUI, headles
 
 - **Tracking windows on a grid (pyramidal Lucas-Kanade) replaces `imregdemons`.** The wavefront is
   smooth, so a dense field is wasted effort. OpenCV's dense DIS flow was also tried: at its fast
-  settings it was less accurate.
+  settings it was less accurate. Strong lenses stretch the pattern, so what was tracked predicts the
+  rest and the stretch is undone before tracking again (`PatternTracker._refine`).
 - **Mirrored gradients must change sign.** The MATLAB version mirrored them without this before its
   Fourier integration, which lost tilt and oblique astigmatism and turned some coma into tilt. Here
   the least-squares surface is found with a cosine transform instead.
 - **Files are named `dws_...` and laid out as in MATLAB**, so that both programs can read them.
+- **RayCrafter runs in a process of its own** (`raycrafter_link.watch_window`), because it takes long
+  to load. ContinuWave only reads its design. The diffuser exists only here.

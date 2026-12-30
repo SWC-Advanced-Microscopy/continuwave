@@ -1,0 +1,219 @@
+"""The simulated diffuser, behind virtual optics and behind a real RayCrafter design."""
+
+import time
+
+import numpy as np
+import pytest
+
+from continuwave.core.diffuser import ArrivingRays, SimulatedDiffuser
+from continuwave.core.focal_length import focal_length_m
+from continuwave.core.sensor import SensorSettings, WavefrontSensor
+from continuwave.core.simulated_cameras import (
+    COLLIMATED,
+    RayCrafterCamera,
+    VirtualOptics,
+    VirtualOpticsCamera,
+)
+
+SETTINGS = SensorSettings(diffuser_distance_mm=16, zernike_count=15)
+
+
+def wait_for_frame(camera, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        frame = camera.latest_frame()
+        if frame is not None:
+            return frame
+        time.sleep(0.01)
+    raise AssertionError(f"No frame arrived: {camera.message}")
+
+
+def wait_for_message(camera, text, seconds=20):
+    end = time.monotonic() + seconds
+    while text not in camera.message:
+        assert time.monotonic() < end, f"The message is {camera.message!r}"
+        camera.latest_frame()
+        time.sleep(0.01)
+
+
+def sensor_with_reference(camera, scene):
+    """A sensor whose reference was taken with collimated light; the camera then sees ``scene``."""
+    camera.set_geometry(SETTINGS)
+    camera.scene = COLLIMATED
+    camera.start()
+    sensor = WavefrontSensor(SETTINGS)
+    sensor.set_reference(wait_for_frame(camera))
+    camera.scene = scene
+    return sensor
+
+
+@pytest.fixture
+def virtual():
+    camera = VirtualOpticsCamera()
+    yield camera
+    camera.close()
+
+
+def test_virtual_lenses_and_aberrations(virtual):
+    """What was put in is measured."""
+    sensor = sensor_with_reference(virtual, "Optics")
+    for focal_length_mm, gap_mm in ((150, 20), (1000, 0), (-300, 0)):
+        virtual.optics = VirtualOptics(focal_length_mm, gap_mm)
+        measured_m = focal_length_m(sensor.measure(wait_for_frame(virtual)), SETTINGS, gap_mm)
+        assert measured_m * 1000 == pytest.approx(focal_length_mm, rel=0.005)
+
+    for index in (1, 4, 7, 10):
+        virtual.optics = VirtualOptics(aberration_index=index, aberration_rad=10)
+        expected = np.zeros(15)
+        expected[index] = 10
+        measured = sensor.measure(wait_for_frame(virtual)).zernike_rad
+        np.testing.assert_allclose(measured, expected, atol=0.25)
+
+
+def test_exposure_brightens_the_image(virtual):
+    virtual.start()
+    normal = wait_for_frame(virtual).mean()
+    virtual.exposure_us /= 2
+    assert wait_for_frame(virtual).mean() == pytest.approx(normal / 2, rel=0.1)
+
+
+def test_light_that_cannot_be_simulated():
+    """Crossing rays and a beam that misses the chip are reported."""
+    axis = np.linspace(-1, 1, 41)
+    x, y = (values.ravel() for values in np.meshgrid(axis, axis))
+    diffuser = SimulatedDiffuser((256, 256), 5, 10)
+    with pytest.raises(ValueError, match="cross"):
+        diffuser.image(ArrivingRays(x, y, x**3 - 0.3 * x, y, x * 0, y * 0))
+    with pytest.raises(ValueError, match="Hardly any light"):
+        diffuser.image(ArrivingRays(x, y, x + 50, y, x * 0, y * 0))
+
+
+def test_narrow_beam_leaves_the_rest_dark():
+    axis = np.linspace(-1, 1, 41)
+    x, y = (values.ravel() for values in np.meshgrid(axis, axis))
+    inside = np.hypot(x, y) <= 1
+    x, y = x[inside], y[inside]
+    image = SimulatedDiffuser((400, 400), 5, 10).image(
+        ArrivingRays(x, y, x / 2, y / 2, 0 * x, 0 * y)
+    )
+    assert image[:20, :20].max() == 0
+    assert image[150:250, 150:250].mean() == pytest.approx(1, abs=0.2)
+
+
+def test_shadow_inside_the_beam_is_dark():
+    """Blocked rays, as behind an obstruction, leave no light where they would have arrived."""
+    axis = np.linspace(-1.5, 1.5, 61)
+    x, y = (values.ravel() for values in np.meshgrid(axis, axis))
+    passed = np.hypot(x, y) > 0.4
+    x, y = x[passed], y[passed]
+    image = SimulatedDiffuser((400, 400), 5, 10).image(ArrivingRays(x, y, x, y, 0 * x, 0 * y))
+    assert image[150:250, 150:250].max() == 0
+    assert image[:60].mean() == pytest.approx(1, abs=0.2)
+
+
+def test_rays_that_cross_beside_the_chip_do_not_matter(virtual):
+    virtual.set_geometry(SensorSettings(diffuser_distance_mm=10))
+    virtual.optics = VirtualOptics(aberration_index=11, aberration_rad=50)
+    virtual.start()
+    assert wait_for_frame(virtual).mean() > 20
+
+
+def test_closing_does_not_wait_for_a_drawing(virtual, monkeypatch):
+    monkeypatch.setattr(virtual, "_draw", lambda *args: time.sleep(1))
+    virtual.start()
+    virtual.latest_frame()
+    start = time.monotonic()
+    virtual.close()
+    assert time.monotonic() - start < 0.5
+
+
+@pytest.fixture
+def raycrafter_window(tmp_path):
+    """RayCrafter's own link, as its window runs it, around a design without a window."""
+    pytest.importorskip("raycrafter")
+    from raycrafter.control.link import LinkServer
+    from raycrafter.control.tools import DesignTools
+    from raycrafter.core.model import OpticalModel
+
+    tools = DesignTools(OpticalModel(empty=True))
+    endpoint = tmp_path / "link.json"
+    server = LinkServer(lambda name, arguments: getattr(tools, name)(**arguments), endpoint)
+    server.start()
+    yield tools, endpoint
+    server.stop()
+
+
+def test_raycrafter_design(raycrafter_window):
+    """The focal length of a RayCrafter lens is measured, and follows changes to the design."""
+    tools, endpoint = raycrafter_window
+    camera = RayCrafterCamera(str(endpoint))
+    try:
+        camera.set_geometry(SETTINGS)
+        camera.start()
+        wait_for_message(camera, "Put a detector")
+
+        tools.set_field(0, diameter_mm=20, wavelength_nm=635)
+        tools.add_paraxial_lens(focal_length_mm=300, front_z_mm=50)
+        tools.set_image_z(50 + 60)
+        tools.set_detector(width_mm=5, height_mm=5)
+        sensor = sensor_with_reference(camera, "RayCrafter design")
+        # The diffuser is 16 mm in front of the detector, which is 60 mm behind the lens
+        measured_m = focal_length_m(sensor.measure(wait_for_frame(camera)), SETTINGS, 60 - 16)
+        assert measured_m == pytest.approx(0.3, rel=0.005)
+
+        # The chip follows the detector in collimated light too
+        camera.scene = COLLIMATED
+        tools.set_detector(width_mm=200, height_mm=200)
+        wait_for_message(camera, "40000 x 40000 pixels")
+        tools.set_detector(width_mm=4, height_mm=3)
+        assert wait_for_frame(camera).shape == (600, 800)
+        camera.scene = "RayCrafter design"
+
+        tools.set_image_z(50 + 10)
+        wait_for_message(camera, "No room for the diffuser")
+        tools.set_image_z(50 + 300)
+        wait_for_message(camera, "focus is too close")
+    finally:
+        camera.close()
+
+
+def test_no_raycrafter_window(tmp_path):
+    pytest.importorskip("raycrafter")
+    camera = RayCrafterCamera(str(tmp_path / "missing.json"))
+    camera.start()
+    try:
+        wait_for_message(camera, "Open RayCrafter")
+    finally:
+        camera.close()
+
+
+def test_raycrafter_design_returns_after_a_failed_call(monkeypatch):
+    """A window that was busy for a moment sends its design again, although it is unchanged."""
+    pytest.importorskip("raycrafter")
+    from raycrafter.control import link
+    from raycrafter.core import state
+
+    from continuwave.core import raycrafter_link
+
+    replies = iter([{"design": 1}, ValueError("busy"), {"design": 1}, {"design": 1}])
+
+    def call(self, name, arguments):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    class Connection:
+        sent = []
+
+        def send(self, item):
+            self.sent.append(item)
+
+        def poll(self, seconds):
+            return replies.__length_hint__() == 0
+
+    monkeypatch.setattr(link.LinkClient, "call", call)
+    monkeypatch.setattr(state, "state_from_dict", lambda design: design)
+    monkeypatch.setattr(raycrafter_link, "trace_design", lambda design: "traced")
+    raycrafter_link.watch_window(Connection())
+    assert Connection.sent == ["traced", "busy", "traced"]

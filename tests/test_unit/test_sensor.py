@@ -7,24 +7,16 @@ from scipy.ndimage import map_coordinates
 
 from continuwave.core.integration import integrate_gradient
 from continuwave.core.sensor import Region, WavefrontSensor
-from continuwave.core.zernike import ZERNIKE_TERMS, fit_zernikes, subtract_tilt, zernike_polynomial
+from continuwave.core.zernike import ZERNIKE_TERMS, fit_zernikes, subtract_terms, zernike_surface
 
 # Each window averages the curvature inside it, which biases the tilt in small images (about 0.4 rad for
 # 8 rad of coma at 512 px), so the tests use the size of a real image.
 SIDE = 1024
 
 
-def zernike_surface(index: int, side: int) -> np.ndarray:
-    """One Zernike polynomial over a whole square."""
-    axis = (np.arange(side) + 0.5) * 2 / side - 1
-    x, y = np.meshgrid(axis, axis)
-    n, m, _ = ZERNIKE_TERMS[index]
-    return zernike_polynomial(n, m, np.hypot(x, y), np.arctan2(y, x))
-
-
 def speckle_pair(shift_x: np.ndarray, shift_y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Reference and test images whose displacement field is the one given."""
-    margin = 60
+    margin = 120
     random = np.random.default_rng(0)
     noise = random.standard_normal((SIDE + 2 * margin,) * 2).astype(np.float32)
     pattern = cv2.GaussianBlur(noise, (0, 0), 3)
@@ -54,7 +46,7 @@ def test_only_tilt_is_subtracted():
     """Coma, which also varies linearly near the centre, is left alone."""
     coma = zernike_surface(7, 128)
     tilted = coma + 5 * zernike_surface(1, 128) - 3 * zernike_surface(2, 128)
-    np.testing.assert_allclose(subtract_tilt(tilted), coma, atol=0.02)
+    np.testing.assert_allclose(subtract_terms(tilted, [1, 2]), coma, atol=0.02)
 
 
 @pytest.mark.parametrize("index", [3, 4, 5, 7])
@@ -119,3 +111,32 @@ def test_region_and_invalid_images():
 
     with pytest.raises(ValueError, match="size"):
         sensor.measure(test[:-1])
+
+
+@pytest.mark.parametrize("stretch", [-0.16, 0.12])
+def test_strong_lens_is_followed(stretch):
+    """A pattern that shrinks or grows a lot, off centre, is tracked almost everywhere."""
+    offset = np.arange(SIDE) - SIDE / 2
+    x, y = np.meshgrid((offset - 60) * stretch, (offset + 40) * stretch)
+    reference, test = speckle_pair(x, y)
+    sensor = WavefrontSensor()
+    sensor.set_reference(reference)
+
+    displacement = sensor.measure(test).displacement
+
+    assert displacement.valid_fraction > 0.95
+    grid = (np.arange(64) + 0.5) * SIDE / 64 - 0.5
+    expected = np.tile((grid - SIDE / 2 - 60) * stretch, (64, 1))
+    np.testing.assert_allclose(displacement.x_px[8:-8, 8:-8], expected[8:-8, 8:-8], atol=0.1)
+
+
+def test_missing_pattern_is_an_error():
+    """A dark image, noise or another pattern gives an error, not a huge wavefront."""
+    zeros = np.zeros((SIDE, SIDE))
+    reference, _ = speckle_pair(zeros, zeros)
+    sensor = WavefrontSensor()
+    sensor.set_reference(reference)
+    noise = np.random.default_rng(5).integers(0, 255, (SIDE, SIDE), dtype=np.uint8)
+    for wrong in (np.zeros_like(reference), noise, np.rot90(reference).copy()):
+        with pytest.raises(ValueError, match="not found"):
+            sensor.measure(wrong)

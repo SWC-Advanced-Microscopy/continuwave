@@ -12,8 +12,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from continuwave.core.sensor import SensorSettings
-from continuwave.core.zernike import ZERNIKE_TERMS
+from continuwave.core.sensor import SETTING_LIMITS, Region, SensorSettings
 
 SETTINGS_PATH = Path.home() / ".continuwave_settings.json"
 TIME_FORMAT = "%Y-%m-%d_%H-%M-%S"
@@ -37,11 +36,35 @@ class SavedMeasurement:
 
     def settings_changes(self) -> dict[str, float]:
         """The settings recorded in the file, ready for ``dataclasses.replace``."""
-        return {
-            name: self.metadata[key]
-            for key, name in METADATA_SETTINGS.items()
-            if isinstance(self.metadata.get(key), float) and self.metadata[key] > 0
-        }
+        changes = {}
+        for key, name in METADATA_SETTINGS.items():
+            value = self.metadata.get(key)
+            low, high = SETTING_LIMITS[name]
+            if isinstance(value, float) and low <= value <= high:
+                changes[name] = value
+        return changes
+
+    def camera_name(self) -> str:
+        """Name of the camera that took the images."""
+        return str(self.metadata.get("camera_name", "unknown"))
+
+    def acquired(self) -> datetime | None:
+        """When the images were measured, or None if the file does not say."""
+        try:
+            return datetime.strptime(str(self.metadata.get("time_acquired")), TIME_FORMAT)
+        except ValueError:
+            return None
+
+    def region(self) -> Region | None:
+        """The part of the images that was analysed, or None for all of it."""
+        try:
+            region = Region(*(int(value) for value in str(self.metadata["region"]).split()))
+        except (KeyError, TypeError, ValueError):
+            return None
+        side = min(self.test.shape)
+        fits = region.side > 0 and region.left >= 0 and region.top >= 0
+        fits = fits and max(region.left, region.top) + region.side <= side
+        return region if fits else None
 
 
 def default_file_name(acquired: datetime, name: str = "") -> str:
@@ -59,8 +82,12 @@ def save_measurement(
     zernike_rad: np.ndarray,
     acquired: datetime,
     camera_name: str,
+    region: Region | None = None,
 ) -> None:
-    """Write the two images and the metadata."""
+    """Write the two images and the metadata.
+
+    ``region`` is the part that was analysed. MATLAB ignores it and analyses the whole image.
+    """
     # A colon or a line break in the name would spoil MATLAB's parsing
     camera_name = camera_name.replace(":", " ").replace("\n", " ")
     camera_name = camera_name.encode("ascii", "replace").decode()
@@ -73,6 +100,8 @@ def save_measurement(
         f"frameDownscaleFactor:{settings.frame_scale:.2f}",
         f"zernImSize:{settings.grid_points}",
     ]
+    if region is not None:
+        lines.append(f"region:{region.left} {region.top} {region.side}")
     lines += [f"zernCoef {name}:{value:.3f}" for name, value in zip(zernike_names, zernike_rad)]
 
     with tifffile.TiffWriter(path) as tiff:
@@ -120,6 +149,8 @@ def load_measurement(path: str | Path) -> SavedMeasurement:
 
     if reference.ndim != 2 or reference.shape != test.shape:
         raise ValueError("The images must be monochrome and of the same size")
+    if reference.dtype not in (np.uint8, np.uint16) or test.dtype != reference.dtype:
+        raise ValueError("The images must have 8 or 16 bits per pixel")
     metadata.pop("imageID", None)
     return SavedMeasurement(reference, test, metadata, zernikes)
 
@@ -131,11 +162,7 @@ def _is_valid(name: str, value: object, default: object) -> bool:
     whole = isinstance(default, int)
     if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
         return False
-    low, high = {
-        "frame_scale": (0.05, 1),
-        "grid_points": (8, 256),
-        "zernike_count": (1, len(ZERNIKE_TERMS)),
-    }.get(name, (1e-6, 1e6))
+    low, high = SETTING_LIMITS[name]
     return low <= value <= high
 
 

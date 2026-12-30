@@ -2,6 +2,7 @@ from datetime import datetime
 
 import cv2
 import numpy as np
+import pytest
 import tifffile
 
 from continuwave.core import files
@@ -81,3 +82,21 @@ def test_missing_or_damaged_settings(tmp_path):
 
     path.write_text('{"pixel_size_um": "big", "grid_points": 2.5, "wavelength_nm": 500, "x": 1}')
     assert files.load_settings(path) == (SensorSettings(wavelength_nm=500), {"x": 1})
+
+
+def test_float_images_are_refused(tmp_path):
+    """They would otherwise stop the program later on."""
+    path = tmp_path / "float.tiff"
+    with tifffile.TiffWriter(path) as tiff:
+        for _ in range(2):
+            tiff.write(np.zeros((32, 32), np.float32), contiguous=False)
+    with pytest.raises(ValueError, match="bits per pixel"):
+        files.load_measurement(path)
+
+
+def test_settings_outside_the_limits_are_ignored(tmp_path):
+    """The same limits as the boxes in the window, so that both always agree."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"wavelength_nm": 100, "pixel_size_um": 3.45}')
+    settings, _ = files.load_settings(path)
+    assert settings.wavelength_nm == 635 and settings.pixel_size_um == 3.45

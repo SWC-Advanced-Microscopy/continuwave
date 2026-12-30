@@ -3,6 +3,7 @@
 import os
 import time
 
+import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from continuwave.core import files  # noqa: E402
+from continuwave.core.sensor import Region  # noqa: E402
 from continuwave.gui.main_window import MainWindow  # noqa: E402
 
 
@@ -123,3 +125,171 @@ def test_settings_are_saved_and_errors_reported(window, tmp_path):
 def test_close_stops_the_thread(window):
     window.close()
     assert window.worker_thread.isFinished() and window.camera is None
+
+
+def test_subtracted_terms_strehl_and_psf(window):
+    """Without tilt and defocus the example lens is almost perfect, and so is its focal spot."""
+    take_reference(window)
+    window.psf_action.trigger()
+    measure(window)
+    results, psf = window.results_view, window.psf_window
+    assert "Strehl ratio 0.0" in results.stats_label.text()
+
+    results.subtract_tilt_box.setChecked(True)
+    results.term_actions[3].trigger()  # Defocus
+    assert results.terms_button.text() == "Subtract terms (1)"
+    assert len(results.zernike_bars.opts["width"]) == 9
+    strehl = float(results.stats_label.text().split()[-1])
+    assert strehl > 0.9
+
+    def shown_peak():
+        psf.redraw()
+        return float(psf.message_label.text().split()[2])
+
+    assert shown_peak() == pytest.approx(strehl, abs=0.05)
+
+    psf.source_box.setCurrentText("primary spherical")
+    psf.amplitude_box.setValue(3)
+    assert shown_peak() < 0.6
+
+    psf.source_box.setCurrentText("defocus")
+    psf.amplitude_box.setValue(30)
+    psf.redraw()
+    assert "outside the field" in psf.message_label.text()
+
+
+def test_focal_length(window):
+    """The example lens converges the light: -9.4 rad over a radius of 2.56 mm is 1.72 m."""
+    take_reference(window)
+    measure(window)
+    label = window.results_view.focal_length_label
+    assert float(label.text().split()[-2]) == pytest.approx(1.72, abs=0.08)
+
+    window.results_view.lens_distance_box.setValue(500)
+    assert float(label.text().split()[-2]) == pytest.approx(2.22, abs=0.08)
+
+    set_scene(window, "reference")
+    measure(window)
+    assert "none, or longer than" in label.text()
+
+
+def test_saved_region_camera_and_time_are_restored(window, tmp_path):
+    """A loaded file gives the numbers it was saved with, and keeps its origin when saved again."""
+    take_reference(window)
+    window.live_view.set_region(Region(left=200, top=300, side=500))
+    defocus = measure(window)["defocus"]
+    original = window.measurement
+    window.save(tmp_path / "first.tiff")
+
+    window.live_view.set_region(None)
+    window.camera.name = "Another camera"
+    window.load(tmp_path / "first.tiff")
+    wait_until(lambda: window.measurement is not original and not window.busy)
+
+    loaded = window.measurement
+    assert loaded.region == Region(left=200, top=300, side=500)
+    assert loaded.wavefront.zernike_rad[3] == pytest.approx(defocus, abs=0.01)
+    assert loaded.camera_name == "Example images"
+    assert loaded.acquired == original.acquired.replace(microsecond=0)
+
+
+def test_failed_measurement_cannot_be_saved(window, tmp_path):
+    """Old results are marked as such, and are not saved with the new images."""
+    take_reference(window)
+    measure(window)
+    window.stop_video()
+    window.frame = np.zeros_like(window.frame)
+    window.measure()
+    wait_until(lambda: not window.busy)
+
+    assert window.measurement is None
+    assert "old" in window.results_view.warning_label.text()
+    window.save(tmp_path / "bad.tiff")
+    assert not (tmp_path / "bad.tiff").exists()
+
+
+def test_damaged_camera_settings(app, tmp_path):
+    """A bad stored exposure does not keep a camera from opening."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"cameras": {"Example images": {"exposure_us": null, "gain": 3}}}')
+    window = MainWindow(simulated=True, settings_path=path)
+    assert window.camera.exposure_us > 0
+    window.settings_panel.exposure_box.setValue(1234)
+    window.close()
+
+    window = MainWindow(simulated=True, settings_path=path)
+    assert window.camera.exposure_us == 1234
+    window.close()
+
+
+def test_changing_camera_or_wavelength(window):
+    """A reference belongs to its camera, and a measured phase to its wavelength."""
+    take_reference(window)
+    window.psf_action.trigger()
+    measure(window)
+    window.settings_panel.boxes["wavelength_nm"].setValue(1000)
+    assert window.psf_window._phase_wavelength_nm == 635
+    assert window.psf_window._term_wavelength_nm == 1000
+
+    window._cameras["Second"] = window._cameras["Example images"]
+    window._on_camera_selected("Second")
+    assert window.reference is None and window.frame is None
+
+
+def test_virtual_optics(window):
+    """The controls appear with their camera, and the lens they describe is measured."""
+    panel = window.settings_panel
+    assert not panel.optics_group.isVisible()
+    window._on_camera_selected("Virtual optics")
+    assert panel.optics_group.isVisible()
+
+    def wait_for_new_optics():
+        frames = window.camera._frames  # Emptied as soon as the next frame is asked for
+        wait_until(lambda: window.camera._frames is not frames and window.camera._frames)
+        shown = window.frame
+        wait_until(lambda: window.frame is not shown)
+
+    wait_until(lambda: window.frame is not None)
+    panel.scene_box.setCurrentText("Collimated light")
+    wait_for_new_optics()
+    window.set_reference_action.trigger()
+    panel.scene_box.setCurrentText("Optics")
+    panel.focal_length_box.setValue(500)
+    wait_for_new_optics()
+    measure(window)
+    text = window.results_view.focal_length_label.text()
+    assert float(text.split()[-2]) == pytest.approx(500, rel=0.01) and text.endswith("mm")
+
+    panel.boxes["diffuser_distance_mm"].setValue(20)
+    assert window.reference is None
+
+
+def test_display_options_after_a_failed_measurement(window):
+    """Old results can still be looked at, and stay marked as old."""
+    wait_until(lambda: window.frame is not None)
+    window.set_reference_action.trigger()
+    measure(window)
+    window._on_failed("Pattern not found")
+    window.results_view.subtract_tilt_box.toggle()
+    assert "old" in window.results_view.warning_label.text()
+
+
+def test_loaded_file_with_a_simulated_camera(window, tmp_path):
+    """The camera takes the file's geometry, and correcting that keeps the file's reference."""
+    window._on_camera_selected("Virtual optics")
+    wait_until(lambda: window.frame is not None)
+    window.set_reference_action.trigger()
+    measure(window)
+    window.save(tmp_path / "saved.tiff")
+    recorded_mm = window.settings_panel.settings().diffuser_distance_mm
+
+    distance_box = window.settings_panel.boxes["diffuser_distance_mm"]
+    distance_box.setValue(recorded_mm + 5)
+    window.load(tmp_path / "saved.tiff")
+    assert window.camera._settings.diffuser_distance_mm == recorded_mm
+    wait_until(lambda: not window.busy)
+
+    distance_box.setValue(recorded_mm + 1)
+    assert window.reference is not None
+    measure(window)
+    assert window.measurement.settings.diffuser_distance_mm == recorded_mm + 1

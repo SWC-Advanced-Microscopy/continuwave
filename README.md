@@ -23,9 +23,19 @@ uv run continuwave
 ```
 
 No camera? Run `uv run continuwave --simulated`, press **Set reference**, change the scene to "lens"
-and press **Live**.
+and press **Live**. You can also [simulate optics](docs/working_without_a_camera.md), including those
+of a design open in [RayCrafter](https://github.com/raycrafter-optical-design/raycrafter).
 
-Only Basler cameras are supported so far, and **that code has not yet been tested on a real camera**.
+Only Basler cameras are supported so far. **That code has been tested with Basler's camera emulator,
+but not yet with a real camera**.
+
+### With RayCrafter
+
+A rectangular detector in your RayCrafter design becomes the camera chip, and ContinuWave simulates
+the diffuser in front of it. Run `uv sync --extra basler --extra raycrafter`, start both programs in
+any order, from any terminal, and choose the **RayCrafter** camera. It finds the window opened last
+on this computer (through `~/.raycrafter/agent_link.json`), unless that was started with
+`--no-agent-link`.
 
 
 ## Use
@@ -33,6 +43,13 @@ Only Basler cameras are supported so far, and **that code has not yet been teste
 1. Enter the pixel size, wavelength and diffuser distance. The size of the wavefront depends on them.
 2. Press **Set reference**.
 3. Change the optics, then press **Measure** or **Live**.
+
+Zernike terms such as tilt or defocus can be subtracted. The Strehl ratio is always shown without
+tilt. **PSF** shows the focal spot the wavefront would give in an objective whose pupil it fills.
+
+The focal length is that of whatever was added since the reference: positive if it converges the
+light. If the lens is not right at the diffuser, use a collimated reference and enter the gap.
+To check and calibrate the sensor, see [testing with lenses](docs/testing_with_lenses.md).
 
 Or from Python:
 
