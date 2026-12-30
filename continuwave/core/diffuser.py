@@ -192,7 +192,7 @@ def virtual_optics_rays(
     distance_mm: float,
     focal_length_mm: float,
     lens_gap_mm: float,
-    aberration_rad: float,
+    aberration_waves: float,
     wavelength_nm: float,
     aberration_index: int = 3,
 ) -> ArrivingRays:
@@ -206,8 +206,8 @@ def virtual_optics_rays(
         From the diffuser to the chip.
     focal_length_mm, lens_gap_mm : float
         Of the lens, and from the lens to the diffuser. A focal length of 0 is no lens.
-    aberration_rad, wavelength_nm, aberration_index : float, float, int
-        Size and index in ``ZERNIKE_TERMS`` of the aberration, over the circle that fits the
+    aberration_waves, wavelength_nm, aberration_index : float, float, int
+        Size (RMS, with Zemax's sign) and index in ``ZERNIKE_TERMS`` of the aberration, over the circle that fits the
         smaller side of the chip, at the diffuser.
     """
     half_width, half_height = width_mm / 2, height_mm / 2
@@ -222,7 +222,7 @@ def virtual_optics_rays(
             distance_mm,
             focal_length_mm,
             lens_gap_mm,
-            aberration_rad * wavelength_nm * 1e-6 / (2 * np.pi),
+            -aberration_waves * wavelength_nm * 1e-6,
             aberration_index,
         )
         if chosen is not None and _folds(rays):
@@ -250,7 +250,7 @@ def _virtual_beam(
     distance_mm: float,
     focal_length_mm: float,
     lens_gap_mm: float,
-    aberration_mm: float,
+    phase_mm: float,
     aberration_index: int,
 ) -> ArrivingRays:
     """A beam that is ``reach`` times as wide as the chip where it passes the diffuser."""
@@ -263,7 +263,7 @@ def _virtual_beam(
         if abs(to_focus_mm) < 1e-6:
             raise ValueError("The lens focuses on the diffuser")
         slope_x, slope_y = -x / to_focus_mm, -y / to_focus_mm
-    if aberration_mm:
+    if phase_mm:
         radius_mm = min(half_width, half_height)
         step = 1e-4
         for dx, dy, slope in ((step, 0, slope_x), (0, step, slope_y)):
@@ -273,7 +273,7 @@ def _virtual_beam(
                 )
                 for sign in (1, -1)
             )
-            slope += aberration_mm * (ahead - behind) / (2 * step * radius_mm)
+            slope += phase_mm * (ahead - behind) / (2 * step * radius_mm)
 
     return ArrivingRays(
         x.ravel(),

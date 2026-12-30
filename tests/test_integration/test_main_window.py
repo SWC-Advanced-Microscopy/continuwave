@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from continuwave.core import files  # noqa: E402
 from continuwave.core.sensor import Region  # noqa: E402
+from continuwave.core.simulated_cameras import VirtualOptics  # noqa: E402
 from continuwave.gui.main_window import MainWindow  # noqa: E402
 
 
@@ -48,13 +49,13 @@ def measure(window):
     window.measure_action.trigger()
     wait_until(lambda: window.measurement is not old and not window.busy)
     wavefront = window.measurement.wavefront
-    return dict(zip(wavefront.zernike_names, wavefront.zernike_rad))
+    return dict(zip(wavefront.zernike_names, wavefront.zernike_waves))
 
 
 def check_lens(zernikes):
-    assert zernikes.pop("defocus") == pytest.approx(-9.4, abs=0.4)
-    others = [value for name, value in zernikes.items() if "tilt" not in name]
-    assert max(map(abs, others)) < 0.5
+    assert zernikes.pop("Defocus") == pytest.approx(0.864, abs=0.035)
+    others = [value for name, value in zernikes.items() if "Tilt" not in name]
+    assert max(map(abs, others)) < 0.035
 
 
 def take_reference(window):
@@ -66,12 +67,12 @@ def take_reference(window):
 def test_measure_save_and_load(window, tmp_path):
     take_reference(window)
     check_lens(measure(window))
-    assert window.results_view.phase_map.image_item.image is not None
+    assert window.results_view.wavefront_map.image_item.image is not None
     assert "Peak to valley" in window.results_view.stats_label.text()
-    assert len(window.results_view.zernike_bars.opts["width"]) == 12
+    assert len(window.results_view.zernike_bars.opts["width"]) == 14
     window.results_view.subtract_tilt_box.setChecked(True)
     window.results_view.units_box.setCurrentText("waves")
-    assert len(window.results_view.zernike_bars.opts["width"]) == 10
+    assert len(window.results_view.zernike_bars.opts["width"]) == 12
 
     path = tmp_path / "data.tiff"
     window.save(path)
@@ -83,7 +84,14 @@ def test_measure_save_and_load(window, tmp_path):
     wait_until(lambda: window.measurement is not None)
     assert not window.video_running
     assert window.measurement.test.shape == saved.test.shape
-    check_lens(dict(zip(saved.zernike_rad, window.measurement.wavefront.zernike_rad)))
+    check_lens(
+        dict(
+            zip(
+                window.measurement.wavefront.zernike_names,
+                window.measurement.wavefront.zernike_waves,
+            )
+        )
+    )
 
 
 def test_live_mode_and_region(window):
@@ -116,7 +124,7 @@ def test_settings_are_saved_and_errors_reported(window, tmp_path):
 
     take_reference(window)
     measure(window)
-    assert window.measurement.wavefront.phase_rad.shape == (32, 32)
+    assert window.measurement.wavefront.opd_waves.shape == (32, 32)
 
     window.load(tmp_path / "missing.tiff")
     assert "Not loaded" in window.statusBar().currentMessage()
@@ -138,7 +146,7 @@ def test_subtracted_terms_strehl_and_psf(window):
     results.subtract_tilt_box.setChecked(True)
     results.term_actions[3].trigger()  # Defocus
     assert results.terms_button.text() == "Subtract terms (1)"
-    assert len(results.zernike_bars.opts["width"]) == 9
+    assert len(results.zernike_bars.opts["width"]) == 11
     strehl = float(results.stats_label.text().split()[-1])
     assert strehl > 0.9
 
@@ -148,18 +156,18 @@ def test_subtracted_terms_strehl_and_psf(window):
 
     assert shown_peak() == pytest.approx(strehl, abs=0.05)
 
-    psf.source_box.setCurrentText("primary spherical")
-    psf.amplitude_box.setValue(3)
+    psf.source_box.setCurrentText("Spherical")
+    psf.amplitude_box.setValue(0.2)
     assert shown_peak() < 0.6
 
-    psf.source_box.setCurrentText("defocus")
-    psf.amplitude_box.setValue(30)
+    psf.source_box.setCurrentText("Defocus")
+    psf.amplitude_box.setValue(3)
     psf.redraw()
     assert "outside the field" in psf.message_label.text()
 
 
 def test_focal_length(window):
-    """The example lens converges the light: -9.4 rad over a radius of 2.56 mm is 1.72 m."""
+    """The example lens converges the light: 0.864 waves RMS over a radius of 2.56 mm is 1.72 m."""
     take_reference(window)
     measure(window)
     label = window.results_view.focal_length_label
@@ -177,7 +185,7 @@ def test_saved_region_camera_and_time_are_restored(window, tmp_path):
     """A loaded file gives the numbers it was saved with, and keeps its origin when saved again."""
     take_reference(window)
     window.live_view.set_region(Region(left=200, top=300, side=500))
-    defocus = measure(window)["defocus"]
+    defocus = measure(window)["Defocus"]
     original = window.measurement
     window.save(tmp_path / "first.tiff")
 
@@ -188,7 +196,7 @@ def test_saved_region_camera_and_time_are_restored(window, tmp_path):
 
     loaded = window.measurement
     assert loaded.region == Region(left=200, top=300, side=500)
-    assert loaded.wavefront.zernike_rad[3] == pytest.approx(defocus, abs=0.01)
+    assert loaded.wavefront.zernike_waves[3] == pytest.approx(defocus, abs=0.001)
     assert loaded.camera_name == "Example images"
     assert loaded.acquired == original.acquired.replace(microsecond=0)
 
@@ -228,7 +236,7 @@ def test_changing_camera_or_wavelength(window):
     window.psf_action.trigger()
     measure(window)
     window.settings_panel.boxes["wavelength_nm"].setValue(1000)
-    assert window.psf_window._phase_wavelength_nm == 635
+    assert window.psf_window._opd_wavelength_nm == 635
     assert window.psf_window._term_wavelength_nm == 1000
 
     window._cameras["Second"] = window._cameras["Example images"]
@@ -293,3 +301,59 @@ def test_loaded_file_with_a_simulated_camera(window, tmp_path):
     assert window.reference is not None
     measure(window)
     assert window.measurement.settings.diffuser_distance_mm == recorded_mm + 1
+
+
+def test_camera_without_an_image(window):
+    """The reason is shown, and the old image cannot be measured as if it were current."""
+    window._on_camera_selected("Virtual optics")
+    wait_until(lambda: window.frame is not None)
+    window.set_reference_action.trigger()
+    measure(window)
+    window.camera.optics = VirtualOptics(focal_length_mm=10)  # Focuses on the chip
+    wait_until(lambda: "focus is too close" in window.live_view.message_label.text())
+    assert window.frame is None
+    assert "old" in window.results_view.warning_label.text()
+    window._on_measured(window.measurement)  # One that was still under way
+    assert "old" in window.results_view.warning_label.text()
+    window.measure_action.trigger()
+    assert "no image" in window.statusBar().currentMessage()
+
+    window.camera.optics = VirtualOptics(focal_length_mm=500)
+    wait_until(lambda: window.frame is not None)
+    assert window.live_view.message_label.text() == ""
+    assert window.results_view.warning_label.text() == ""  # Without measuring again
+    measure(window)
+    assert window.results_view.warning_label.text() == ""
+
+
+def test_units(window):
+    """Waves, as in Zemax, or radians."""
+    wait_until(lambda: window.frame is not None)
+    set_scene(window, "reference")
+    window.set_reference_action.trigger()
+    set_scene(window, "lens")
+    defocus = measure(window)["Defocus"]
+    view = window.results_view
+    assert view.zernike_bars.opts["width"][2] == pytest.approx(defocus)
+    view.units_box.setCurrentText("radians")
+    assert view.zernike_bars.opts["width"][2] == pytest.approx(2 * np.pi * defocus)
+
+
+def test_loading_a_file_while_the_camera_has_no_image(window, tmp_path):
+    """The camera's message goes, and comes back with the video."""
+    window._on_camera_selected("Virtual optics")
+    wait_until(lambda: window.frame is not None)
+    window.set_reference_action.trigger()
+    measure(window)
+    window.save(tmp_path / "saved.tiff")
+    window.camera.optics = VirtualOptics(focal_length_mm=10)
+    wait_until(lambda: window.frame is None)
+
+    window.load(tmp_path / "saved.tiff")
+    assert window.live_view.message_label.text() == ""
+    wait_until(lambda: not window.busy)
+    assert window.results_view.warning_label.text() == ""
+
+    window.start_video()
+    wait_until(lambda: window.frame is None)
+    assert "focus is too close" in window.live_view.message_label.text()

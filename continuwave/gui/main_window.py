@@ -76,14 +76,12 @@ class MainWindow(QMainWindow):
 
         self.psf_window = PsfWindow(self)
         self.psf_window.set_wavelength(settings.wavelength_nm)
-        self.results_view.phase_shown.connect(self.psf_window.set_wavefront)
+        self.results_view.opd_shown.connect(self.psf_window.set_wavefront)
 
         self._make_actions()
         self.frame_label = QLabel()
-        self.camera_label = QLabel()  # Apart from the other messages, which it must not hide
-        self._camera_message = ""
+        self._camera_state = ("", False)  # Its message, and whether it has no image
         self._frame_from_file = self._reference_from_file = False
-        self.statusBar().addPermanentWidget(self.camera_label)
         self.statusBar().addPermanentWidget(self.frame_label)
 
         self.worker_thread = QThread()
@@ -211,15 +209,23 @@ class MainWindow(QMainWindow):
             self.live_action.setChecked(False)
             self.stop_video()
             return
-        if self.camera.message != self._camera_message:
-            self._camera_message = self.camera.message
-            self.camera_label.setText(self._camera_message)
+        state = (self.camera.message, self.camera.has_no_image)
+        if state != self._camera_state:
+            self._show_camera_state(*state)
+            if self.camera.has_no_image:
+                self.frame = None  # Nothing to measure
+                self._measure_again = False
         if frame is None:
             return
         self._show_frame(square_crop(frame), FrameSource(self.camera.name))
         self._frame_from_file = False
         if self.live_action.isChecked():
             self.measure()
+
+    def _show_camera_state(self, message: str, has_no_image: bool) -> None:
+        self._camera_state = (message, has_no_image)
+        self.live_view.show_message(message, has_no_image)
+        self.results_view.show_camera_has_image(not has_no_image)
 
     def _show_frame(self, frame: np.ndarray, source: FrameSource) -> None:
         self.frame, self._frame_source = frame, source
@@ -257,8 +263,10 @@ class MainWindow(QMainWindow):
 
     def measure(self) -> None:
         """Measure the current frame. If one is under way, measure the newest when it ends."""
-        if self.reference is None or self.frame is None:
+        if self.reference is None:
             self._report("Set a reference image first")
+        elif self.frame is None:
+            self._report("There is no image to measure")
         elif self.busy:
             self._measure_again = True
         else:
@@ -295,7 +303,7 @@ class MainWindow(QMainWindow):
     def _on_failed(self, message: str) -> None:
         self.busy = False
         self.measurement = None  # So that old results cannot be saved as if they were these
-        self.results_view.show_failure()
+        self.results_view.show_failure(message)
         self._report(message)
         if self._measure_again:
             self.measure()
@@ -370,7 +378,7 @@ class MainWindow(QMainWindow):
                 last.test,
                 last.settings,
                 last.wavefront.zernike_names,
-                last.wavefront.zernike_rad,
+                last.wavefront.zernike_waves,
                 last.acquired,
                 last.camera_name,
                 last.region,
@@ -389,6 +397,7 @@ class MainWindow(QMainWindow):
             return
         self.live_action.setChecked(False)
         self.stop_video()
+        self._show_camera_state("", False)  # About the camera, not the file
 
         settings = replace(self.settings_panel.settings(), **saved.settings_changes())
         self.settings_panel.show_settings(settings)

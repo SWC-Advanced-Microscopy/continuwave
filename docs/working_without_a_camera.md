@@ -27,6 +27,15 @@ Install it with `uv sync --extra raycrafter` (add `--extra basler` to keep the c
 ContinuWave only reads the design. It follows the rays of the selected field to the detector, and
 back from there to where the diffuser would be.
 
+### Comparing with RayCrafter's Zernike coefficients
+
+Both programs use Zemax's definition, but two things differ:
+
+- RayCrafter fits the whole beam and ContinuWave the largest circle on the chip. If the beam has `k`
+  times the radius of that circle, astigmatism and defocus are about `k²` times larger in RayCrafter.
+- Tilt cannot be compared, because RayCrafter leaves out that of the beam as a whole. Nor can defocus,
+  unless the light is nearly collimated: otherwise RayCrafter measures it from the image point.
+
 ## What is not simulated
 
 - Diffraction, and changes of a real diffuser's pattern with the angle or curvature of the light.

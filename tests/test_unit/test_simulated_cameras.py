@@ -63,11 +63,11 @@ def test_virtual_lenses_and_aberrations(virtual):
         assert measured_m * 1000 == pytest.approx(focal_length_mm, rel=0.005)
 
     for index in (1, 4, 7, 10):
-        virtual.optics = VirtualOptics(aberration_index=index, aberration_rad=10)
+        virtual.optics = VirtualOptics(aberration_index=index, aberration_waves=0.6)
         expected = np.zeros(15)
-        expected[index] = 10
-        measured = sensor.measure(wait_for_frame(virtual)).zernike_rad
-        np.testing.assert_allclose(measured, expected, atol=0.25)
+        expected[index] = 0.6
+        measured = sensor.measure(wait_for_frame(virtual)).zernike_waves
+        np.testing.assert_allclose(measured, expected, atol=0.02)
 
 
 def test_exposure_brightens_the_image(virtual):
@@ -113,7 +113,7 @@ def test_shadow_inside_the_beam_is_dark():
 
 def test_rays_that_cross_beside_the_chip_do_not_matter(virtual):
     virtual.set_geometry(SensorSettings(diffuser_distance_mm=10))
-    virtual.optics = VirtualOptics(aberration_index=11, aberration_rad=50)
+    virtual.optics = VirtualOptics(aberration_index=12, aberration_waves=2.5)
     virtual.start()
     assert wait_for_frame(virtual).mean() > 20
 
@@ -125,6 +125,30 @@ def test_closing_does_not_wait_for_a_drawing(virtual, monkeypatch):
     start = time.monotonic()
     virtual.close()
     assert time.monotonic() - start < 0.5
+
+
+@pytest.mark.parametrize("focal_length_mm", [0, 500, -500])
+def test_strong_tilt_is_followed(focal_length_mm):
+    """A tilt that moves the pattern by hundreds of pixels is measured, also behind a lens."""
+    side_px, distance_mm = 1024, 10
+    diffuser = SimulatedDiffuser((side_px, side_px), 5, distance_mm)
+    axis = np.linspace(-5, 5, 81)
+    x, y = (values.ravel() for values in np.meshgrid(axis, axis))
+    settings = SensorSettings(diffuser_distance_mm=distance_mm)
+    sensor = WavefrontSensor(settings)
+
+    def image(slope_x, slope_y):
+        at_chip = x + distance_mm * slope_x, y + distance_mm * slope_y
+        light = diffuser.image(ArrivingRays(x, y, *at_chip, slope_x, slope_y))
+        return np.clip(light * 60, 0, 255).astype(np.uint8)
+
+    sensor.set_reference(image(0 * x, 0 * y))
+    power = 1 / focal_length_mm if focal_length_mm else 0
+    for tilt in (0.04, 0.1):
+        wavefront = sensor.measure(image(tilt - x * power, -y * power))
+        assert np.median(wavefront.displacement.x_px) == pytest.approx(tilt * 2000, abs=1)
+        assert np.median(wavefront.displacement.y_px) == pytest.approx(0, abs=1)
+        assert wavefront.displacement.valid_fraction > 0.95
 
 
 @pytest.fixture
@@ -167,7 +191,14 @@ def test_raycrafter_design(raycrafter_window):
         wait_for_message(camera, "40000 x 40000 pixels")
         tools.set_detector(width_mm=4, height_mm=3)
         assert wait_for_frame(camera).shape == (600, 800)
+        assert "reference only" in camera.message
+        tools.set_detector(width_mm=30, height_mm=30)  # The beam is 20 mm wide
         camera.scene = "RayCrafter design"
+        wait_for_message(camera, "of the chip")
+        camera.set_geometry(SensorSettings(diffuser_distance_mm=16, wavelength_nm=920))
+        wait_for_message(camera, "set that here too. Light fills")
+        camera.set_geometry(SETTINGS)
+        assert not camera.has_no_image
 
         tools.set_image_z(50 + 10)
         wait_for_message(camera, "No room for the diffuser")

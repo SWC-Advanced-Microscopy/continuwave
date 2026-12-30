@@ -7,7 +7,13 @@ from scipy.ndimage import map_coordinates
 
 from continuwave.core.integration import integrate_gradient
 from continuwave.core.sensor import Region, WavefrontSensor
-from continuwave.core.zernike import ZERNIKE_TERMS, fit_zernikes, subtract_terms, zernike_surface
+from continuwave.core.zernike import (
+    ZERNIKE_TERMS,
+    fit_zernikes,
+    subtract_terms,
+    zernike_surface,
+    zernike_surface_at,
+)
 
 # Each window averages the curvature inside it, which biases the tilt in small images (about 0.4 rad for
 # 8 rad of coma at 512 px), so the tests use the size of a real image.
@@ -46,28 +52,28 @@ def test_only_tilt_is_subtracted():
     """Coma, which also varies linearly near the centre, is left alone."""
     coma = zernike_surface(7, 128)
     tilted = coma + 5 * zernike_surface(1, 128) - 3 * zernike_surface(2, 128)
-    np.testing.assert_allclose(subtract_terms(tilted, [1, 2]), coma, atol=0.02)
+    np.testing.assert_allclose(subtract_terms(tilted, [1, 2]), coma, atol=0.06)
 
 
 @pytest.mark.parametrize("index", [3, 4, 5, 7])
 def test_wavefront_of_known_images(index):
-    """Images made from a known wavefront give it back, in radians."""
+    """Images made from a known wavefront give it back, in waves RMS and with Zemax's sign."""
     sensor = WavefrontSensor()
     settings = sensor.settings
-    amplitude_rad = 8.0
+    amplitude_waves = 0.5
 
-    # Displacement (px) = slope of the wavefront (rad / px) x wavelength x distance / (2 pi px^2)
-    px_per_slope = settings.wavelength_nm * settings.diffuser_distance_mm
-    px_per_slope /= 2 * np.pi * settings.pixel_size_um**2
-    slope_y, slope_x = np.gradient(amplitude_rad * zernike_surface(index, SIDE))
+    # Displacement (px) = -slope of the path difference (waves / px) x wavelength x distance / px^2
+    px_per_slope = -settings.wavelength_nm * settings.diffuser_distance_mm
+    px_per_slope /= settings.pixel_size_um**2
+    slope_y, slope_x = np.gradient(amplitude_waves * zernike_surface(index, SIDE))
     reference, test = speckle_pair(slope_x * px_per_slope, slope_y * px_per_slope)
 
     sensor.set_reference(reference)
     wavefront = sensor.measure(test)
 
     expected = np.zeros(settings.zernike_count)
-    expected[index] = amplitude_rad
-    np.testing.assert_allclose(wavefront.zernike_rad, expected, atol=0.2)
+    expected[index] = amplitude_waves
+    np.testing.assert_allclose(wavefront.zernike_waves, expected, atol=0.015)
     assert wavefront.displacement.valid_fraction > 0.95
 
 
@@ -81,7 +87,7 @@ def test_large_shift_is_removed():
     wavefront = sensor.measure(test)
 
     np.testing.assert_allclose(wavefront.displacement.shift_px, (45, -30), atol=0.5)
-    np.testing.assert_allclose(wavefront.zernike_rad, 0, atol=0.5)
+    np.testing.assert_allclose(wavefront.zernike_waves, 0, atol=0.04)
 
 
 def test_brightness_and_bit_depth_do_not_matter():
@@ -90,12 +96,12 @@ def test_brightness_and_bit_depth_do_not_matter():
     reference, test = speckle_pair(shift, np.zeros_like(shift))
     sensor = WavefrontSensor()
     sensor.set_reference(reference)
-    expected = sensor.measure(test).zernike_rad
+    expected = sensor.measure(test).zernike_waves
 
     sensor.set_reference(reference.astype(np.uint16) * 16)
-    result = sensor.measure(test.astype(np.uint16) * 10).zernike_rad
+    result = sensor.measure(test.astype(np.uint16) * 10).zernike_waves
 
-    np.testing.assert_allclose(result, expected, atol=0.15)
+    np.testing.assert_allclose(result, expected, atol=0.012)
 
 
 def test_region_and_invalid_images():
@@ -140,3 +146,15 @@ def test_missing_pattern_is_an_error():
     for wrong in (np.zeros_like(reference), noise, np.rot90(reference).copy()):
         with pytest.raises(ValueError, match="not found"):
             sensor.measure(wrong)
+
+
+def test_same_terms_as_raycrafter():
+    """Order, names and scale, so that coefficients of both programs can be compared."""
+    theirs = pytest.importorskip("raycrafter.core.zernike")
+    axis = np.linspace(-0.7, 0.7, 21)
+    x, y = np.meshgrid(axis, axis)
+    for index, (term, (_, _, name)) in enumerate(zip(theirs.zernike_terms(), ZERNIKE_TERMS)):
+        assert term.name == name
+        np.testing.assert_allclose(
+            zernike_surface_at(index, x, y), theirs.zernike_values(term, x, y)
+        )

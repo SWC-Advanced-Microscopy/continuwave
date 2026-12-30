@@ -142,11 +142,11 @@ class SettingsPanel(QWidget):
         self.lens_gap_box = _number_box(0, 10_000, 1)
         self.aberration_box = QComboBox()
         self.aberration_box.addItems([name for _, _, name in ZERNIKE_TERMS[1:]])
-        self.amplitude_box = _number_box(-200, 200, 1)
+        self.amplitude_box = _number_box(-20, 20, 2)
         form.addRow("Focal length (mm)", self.focal_length_box)
         form.addRow("Lens to diffuser (mm)", self.lens_gap_box)
         form.addRow("Aberration", self.aberration_box)
-        form.addRow("Amplitude (rad)", self.amplitude_box)
+        form.addRow("Amplitude (waves RMS)", self.amplitude_box)
         for box in (self.focal_length_box, self.lens_gap_box, self.amplitude_box):
             box.valueChanged.connect(self._emit_optics)
         self.aberration_box.currentIndexChanged.connect(self._emit_optics)
@@ -157,7 +157,7 @@ class SettingsPanel(QWidget):
             (self.focal_length_box.setValue, optics.focal_length_mm),
             (self.lens_gap_box.setValue, optics.lens_gap_mm),
             (self.aberration_box.setCurrentIndex, optics.aberration_index - 1),
-            (self.amplitude_box.setValue, optics.aberration_rad),
+            (self.amplitude_box.setValue, optics.aberration_waves),
         )
         self._showing_optics = True
         for set_value, value in boxes:

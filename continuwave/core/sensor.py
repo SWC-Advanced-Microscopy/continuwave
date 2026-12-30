@@ -19,7 +19,7 @@ class SensorSettings:
 
     frame_scale: float = 0.5  # Images are resized by this factor before the pattern is tracked
     grid_points: int = 64  # Points along each side of the wavefront
-    zernike_count: int = 13
+    zernike_count: int = len(ZERNIKE_TERMS)
     remove_shift: bool = False  # Remove an overall movement of the pattern (loses the tilt)
 
 
@@ -49,11 +49,15 @@ class Region:
 
 @dataclass
 class Wavefront:
-    """Result of one measurement."""
+    """Result of one measurement, in Zemax's convention.
 
-    phase_rad: np.ndarray
+    The optical path difference (OPD) is positive where the light is behind, so it has the opposite
+    sign of the phase. Converging light has a positive defocus.
+    """
+
+    opd_waves: np.ndarray
     displacement: Displacement
-    zernike_rad: np.ndarray
+    zernike_waves: np.ndarray  # RMS of each of the ZERNIKE_TERMS, with its sign
     zernike_names: list[str] = field(default_factory=list)
 
 
@@ -64,8 +68,8 @@ def square_crop(image: np.ndarray) -> np.ndarray:
     return image[top : top + side, left : left + side]
 
 
-def phase_from_displacement(displacement: Displacement, settings: SensorSettings) -> np.ndarray:
-    """Wavefront in radians.
+def opd_from_displacement(displacement: Displacement, settings: SensorSettings) -> np.ndarray:
+    """Optical path difference in waves, with Zemax's sign.
 
     A local tilt of the wavefront moves the pattern by tilt x distance to the diffuser.
     """
@@ -75,9 +79,9 @@ def phase_from_displacement(displacement: Displacement, settings: SensorSettings
 
     tilt_per_px = pixel_size_m / distance_m
     grid_step_m = displacement.spacing_px * pixel_size_m
-    phase_step_per_px = 2 * np.pi / wavelength_m * tilt_per_px * grid_step_m
+    waves_per_px = -tilt_per_px * grid_step_m / wavelength_m
 
-    return phase_step_per_px * integrate_gradient(displacement.x_px, displacement.y_px)
+    return waves_per_px * integrate_gradient(displacement.x_px, displacement.y_px)
 
 
 class WavefrontSensor:
@@ -139,9 +143,9 @@ class WavefrontSensor:
             )
 
         displacement = self._tracker.track(self._crop(test), self._settings.remove_shift)
-        phase = phase_from_displacement(displacement, self._settings)
+        opd = opd_from_displacement(displacement, self._settings)
         count = self._settings.zernike_count
-        return Wavefront(phase, displacement, fit_zernikes(phase, count), zernike_names(count))
+        return Wavefront(opd, displacement, fit_zernikes(opd, count), zernike_names(count))
 
     def _crop(self, image: np.ndarray) -> np.ndarray:
         return image if self._region is None else self._region.crop(image)

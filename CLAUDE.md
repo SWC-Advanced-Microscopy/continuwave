@@ -87,6 +87,8 @@ tests/              test_unit (fast, no display), test_integration (GUI, headles
 - **Mirrored gradients must change sign.** The MATLAB version mirrored them without this before its
   Fourier integration, which lost tilt and oblique astigmatism and turned some coma into tilt. Here
   the least-squares surface is found with a cosine transform instead.
+- **Wavefronts follow Zemax**, as in RayCrafter: optical path difference in waves (the opposite sign of
+  the phase), Zernike terms in Noll's order with an RMS of 1. Not the MATLAB version's convention.
 - **Files are named `dws_...` and laid out as in MATLAB**, so that both programs can read them.
 - **RayCrafter runs in a process of its own** (`raycrafter_link.watch_window`), because it takes long
   to load. ContinuWave only reads its design. The diffuser exists only here.

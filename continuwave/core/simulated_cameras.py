@@ -21,6 +21,7 @@ from continuwave.core.sensor import SensorSettings
 NOISE_FRAMES = 4  # Precomputed, so that playing them costs little
 FRAME_RATE_HZ = 30.0
 LARGEST_SIDE_PX = 6000
+LIT_WARNING_FRACTION = 0.9  # Warn if less of the chip has light on it
 VIRTUAL_SIDE_PX = 1024
 COLLIMATED = "Collimated light"
 
@@ -71,6 +72,7 @@ class SimulatedDiffuserCamera(Camera):
         light = self._light_key()
         if light is None:
             self._frames, self._drawn_for = [], None
+            self.has_no_image = True
             return None
         wanted = (light, self._settings, self.exposure_us, self.gain)
         if self._drawing is None and wanted != self._drawn_for:
@@ -78,7 +80,7 @@ class SimulatedDiffuserCamera(Camera):
             try:
                 shape, (rays, self.message) = self._chip_shape(), self._arriving_rays()
             except ValueError as error:
-                self.message = str(error)
+                self.message, self.has_no_image = str(error), True
                 return None
             level = MEAN_LEVEL * self.exposure_us / Camera.exposure_us * 10 ** (self.gain / 20)
             self._drawing = self._pool.submit(self._draw, shape, self._settings, rays, level)
@@ -86,9 +88,15 @@ class SimulatedDiffuserCamera(Camera):
             finished, self._drawing = self._drawing, None
             if wanted == self._drawn_for:
                 try:
-                    self._frames = finished.result()
+                    self._frames, lit = finished.result()
+                    self.has_no_image = False
+                    if lit < LIT_WARNING_FRACTION:
+                        self.message = (f"{self.message}. " if self.message else "") + (
+                            f"Light fills only {lit:.0%} of the chip. Make the detector smaller, "
+                            "or put a region of interest inside the light"
+                        )
                 except ValueError as error:
-                    self.message = str(error)
+                    self.message, self.has_no_image = str(error), True
         if not self._frames or wanted != self._drawn_for:
             return None  # Never an image of how things were before
         self._count += 1
@@ -118,18 +126,21 @@ class SimulatedDiffuserCamera(Camera):
 
     def _draw(
         self, shape: tuple[int, int], settings: SensorSettings, rays: ArrivingRays, level: float
-    ) -> list[np.ndarray]:
-        """Frames with different noise. Runs in the drawing thread."""
+    ) -> tuple[list[np.ndarray], float]:
+        """Frames with different noise, and how much of the chip has light on it.
+
+        Runs in the drawing thread."""
         geometry = (shape, settings.pixel_size_um, settings.diffuser_distance_mm)
         if self._diffuser is None or self._diffuser[0] != geometry:
             self._diffuser = (geometry, SimulatedDiffuser(*geometry))
         clean = self._diffuser[1].image(rays) * level
         noise = np.random.default_rng(2).normal(0, 2, shape).astype(np.float32)
-        return [
+        frames = [
             # Shifted copies of the same noise are different enough, and much quicker
             np.clip(np.round(clean + np.roll(noise, 97 * n, axis=(0, 1))), 0, 255).astype(np.uint8)
             for n in range(NOISE_FRAMES)
         ]
+        return frames, np.count_nonzero(clean) / clean.size
 
 
 @dataclass(frozen=True)
@@ -139,7 +150,7 @@ class VirtualOptics:
     focal_length_mm: float = 0.0  # 0 for no lens
     lens_gap_mm: float = 0.0  # From the lens to the diffuser
     aberration_index: int = 3  # In ZERNIKE_TERMS
-    aberration_rad: float = 0.0
+    aberration_waves: float = 0.0  # RMS, with Zemax's sign
 
 
 class VirtualOpticsCamera(SimulatedDiffuserCamera):
@@ -168,7 +179,7 @@ class VirtualOpticsCamera(SimulatedDiffuserCamera):
             self._settings.diffuser_distance_mm,
             self.optics.focal_length_mm,
             self.optics.lens_gap_mm,
-            self.optics.aberration_rad,
+            self.optics.aberration_waves,
             self._settings.wavelength_nm,
             self.optics.aberration_index,
         )
@@ -238,7 +249,10 @@ class RayCrafterCamera(SimulatedDiffuserCamera):
 
     def _arriving_rays(self) -> tuple[ArrivingRays, str]:
         if self.scene == COLLIMATED:
-            return self._collimated(), ""
+            return self._collimated(), (
+                "For the reference only: this light has not passed the lenses. "
+                f'Then change the scene to "{self.scenes[0]}"'
+            )
         design = self._design
         if design.room_mm < self._settings.diffuser_distance_mm:
             raise ValueError(
