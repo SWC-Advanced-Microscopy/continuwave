@@ -32,6 +32,7 @@ class Camera:
     scenes: tuple[str, ...] = ()  # What a simulated camera can look at
     scene = ""
     message = ""  # Shown to the user, e.g. why there is no image
+    has_no_image = False  # The message says why, and earlier frames are out of date
 
     def set_geometry(self, settings: SensorSettings) -> bool:
         """Tell a simulated sensor its geometry. True if that changes its images."""

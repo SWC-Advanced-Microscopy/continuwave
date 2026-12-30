@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from continuwave.core import files  # noqa: E402
 from continuwave.core.sensor import Region  # noqa: E402
+from continuwave.core.simulated_cameras import VirtualOptics  # noqa: E402
 from continuwave.gui.main_window import MainWindow  # noqa: E402
 
 
@@ -293,3 +294,33 @@ def test_loaded_file_with_a_simulated_camera(window, tmp_path):
     assert window.reference is not None
     measure(window)
     assert window.measurement.settings.diffuser_distance_mm == recorded_mm + 1
+
+
+def test_camera_without_an_image(window):
+    """The reason is shown, and the old image cannot be measured as if it were current."""
+    window._on_camera_selected("Virtual optics")
+    wait_until(lambda: window.frame is not None)
+    window.set_reference_action.trigger()
+    measure(window)
+    window.camera.optics = VirtualOptics(focal_length_mm=10)  # Focuses on the chip
+    wait_until(lambda: "focus is too close" in window.live_view.message_label.text())
+    assert window.frame is None
+    assert "old" in window.results_view.warning_label.text()
+
+    window.camera.optics = VirtualOptics(focal_length_mm=500)
+    wait_until(lambda: window.frame is not None)
+    assert window.live_view.message_label.text() == ""
+    measure(window)
+    assert window.results_view.warning_label.text() == ""
+
+
+def test_rms_units(window):
+    """Coefficients are shown as the RMS of each term, as RayCrafter and Zemax give them."""
+    wait_until(lambda: window.frame is not None)
+    set_scene(window, "reference")
+    window.set_reference_action.trigger()
+    set_scene(window, "lens")
+    defocus = measure(window)["defocus"]
+    view = window.results_view
+    view.units_box.setCurrentText("waves, RMS terms")
+    assert view.zernike_bars.opts["width"][2] == pytest.approx(defocus / (2 * np.pi) / np.sqrt(3))

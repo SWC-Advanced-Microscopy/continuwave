@@ -25,10 +25,12 @@ EDGE_MOVEMENT_PX = 0.5  # Windows at the edge that moved further than this are n
 
 GOOD_FRACTION = 0.95  # Refine the tracking if a smaller fraction of the windows was tracked
 SMALLEST_FRACTION = 0.35  # Below this the pattern was not found. Chance gives about 0.2
+SMALLEST_COVERAGE = 0.2  # The same, but of all windows, also those cut off by the edge
 LARGEST_STRETCH = 0.03  # Windows that are stretched more than this are tracked less precisely
 MOST_ROUNDS = 8  # Of refinement. Even the strongest lenses that work need about four
 SEED_WINDOWS = 7  # Side, in windows, of the block that the refinement starts from
 AGREEMENT_PX = 2.0  # Windows this close to the prediction are used for the next one
+SEARCH_PATCH_PX = 64  # Side of the middle part that is looked for after a large movement
 FEWEST_WINDOWS = 2 * len(CUBIC_POWERS)  # Needed to fit a cubic
 
 
@@ -116,9 +118,14 @@ class PatternTracker:
         tracks = self._track_windows(
             small_test, self._overall_shift(small_test) if remove_shift else None
         )
+        if tracks.valid.mean() < 0.5:
+            # A strong tilt moves everything too far to be followed: find the middle first
+            moved = self._track_windows(small_test, self._movement_of_middle(small_test))
+            if moved.valid.sum() > tracks.valid.sum():
+                tracks = moved
         if tracks.fraction < GOOD_FRACTION or self._stretch(tracks) > LARGEST_STRETCH:
             tracks = self._refine(small_test, tracks)
-        if tracks.fraction < SMALLEST_FRACTION or tracks.valid.sum() < FEWEST_WINDOWS:
+        if tracks.fraction < SMALLEST_FRACTION or tracks.valid.mean() < SMALLEST_COVERAGE:
             raise ValueError("The pattern of the reference was not found in the test image")
 
         movement = self._fill_gaps(tracks)
@@ -145,6 +152,18 @@ class PatternTracker:
             self._small_reference.astype(np.float32), small_test.astype(np.float32)
         )
         return SmoothMovement(self._small_side, (round(x), round(y)))
+
+    def _movement_of_middle(self, small_test: np.ndarray) -> SmoothMovement:
+        """Movement of the middle of the reference, wherever in the image it went.
+
+        It is small, so that it can be found even if the pattern is also stretched.
+        """
+        side = min(SEARCH_PATCH_PX, self._small_side)
+        start = (self._small_side - side) // 2
+        patch = self._small_reference[start : start + side, start : start + side]
+        match = cv2.matchTemplate(small_test, patch, cv2.TM_CCOEFF_NORMED)
+        _, _, _, (x, y) = cv2.minMaxLoc(match)
+        return SmoothMovement(self._small_side, (x - start, y - start))
 
     def _track_windows(self, small_test: np.ndarray, predicted: SmoothMovement | None) -> _Tracks:
         """Track every window once, after undoing the predicted movement if there is one."""

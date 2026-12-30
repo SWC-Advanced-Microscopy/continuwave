@@ -80,10 +80,8 @@ class MainWindow(QMainWindow):
 
         self._make_actions()
         self.frame_label = QLabel()
-        self.camera_label = QLabel()  # Apart from the other messages, which it must not hide
-        self._camera_message = ""
+        self._camera_state = ("", False)  # Its message, and whether it has no image
         self._frame_from_file = self._reference_from_file = False
-        self.statusBar().addPermanentWidget(self.camera_label)
         self.statusBar().addPermanentWidget(self.frame_label)
 
         self.worker_thread = QThread()
@@ -211,9 +209,13 @@ class MainWindow(QMainWindow):
             self.live_action.setChecked(False)
             self.stop_video()
             return
-        if self.camera.message != self._camera_message:
-            self._camera_message = self.camera.message
-            self.camera_label.setText(self._camera_message)
+        state = (self.camera.message, self.camera.has_no_image)
+        if state != self._camera_state:
+            self._camera_state = state
+            self.live_view.show_message(*state)
+            if self.camera.has_no_image:
+                self.frame = None  # Nothing to measure
+                self.results_view.show_failure("The camera has no image")
         if frame is None:
             return
         self._show_frame(square_crop(frame), FrameSource(self.camera.name))
@@ -295,7 +297,7 @@ class MainWindow(QMainWindow):
     def _on_failed(self, message: str) -> None:
         self.busy = False
         self.measurement = None  # So that old results cannot be saved as if they were these
-        self.results_view.show_failure()
+        self.results_view.show_failure(message)
         self._report(message)
         if self._measure_again:
             self.measure()

@@ -19,11 +19,16 @@ from PyQt6.QtWidgets import (
 from continuwave.core.focal_length import focal_length_m, longest_focal_length_m
 from continuwave.core.psf import strehl_ratio
 from continuwave.core.sensor import SensorSettings, Wavefront
-from continuwave.core.zernike import ZERNIKE_TERMS, subtract_terms
+from continuwave.core.zernike import ZERNIKE_TERMS, edge_to_rms, subtract_terms
 
 VALID_WARNING_FRACTION = 0.9
 TILT_TERMS = (1, 2)  # Indices in ZERNIKE_TERMS
-UNITS = {"radians": ("rad", 1.0), "waves": ("waves", 1 / (2 * np.pi))}
+RMS_TERMS = "waves, RMS terms"  # Differs only in the Zernike coefficients
+UNITS = {
+    "radians": ("rad", 1.0),
+    "waves": ("waves", 1 / (2 * np.pi)),
+    RMS_TERMS: ("waves", 1 / (2 * np.pi)),
+}
 
 
 class MapPlot(pg.GraphicsLayoutWidget):
@@ -77,6 +82,10 @@ class ResultsView(QWidget):
 
         self.units_box = QComboBox()
         self.units_box.addItems(list(UNITS))
+        self.units_box.setToolTip(
+            "Zernike coefficients are the value at the edge of the circle,\n"
+            "or with RMS terms the RMS over the circle, as in Zemax and RayCrafter"
+        )
         self.units_box.currentTextChanged.connect(self._redraw)
         self.subtract_tilt_box = QCheckBox("Subtract tilt")
         self.subtract_tilt_box.setToolTip("Show the wavefront without tilt")
@@ -143,23 +152,25 @@ class ResultsView(QWidget):
 
         self._wavefront: Wavefront | None = None
         self._settings: SensorSettings | None = None
-        self._outdated = False  # The last measurement failed, so an older one is shown
+        self._failure = ""  # Why the last measurement failed, if it did
 
     def show_wavefront(self, wavefront: Wavefront, settings: SensorSettings) -> None:
         """Display a new result and remember the settings it was measured with."""
         self._wavefront, self._settings = wavefront, settings
-        self._outdated = False
+        self._failure = ""
         self._redraw()
 
-    def show_failure(self) -> None:
-        """Mark what is shown as out of date, because the last measurement failed."""
-        self._outdated = True
+    def show_failure(self, reason: str) -> None:
+        """Say why the last measurement failed, and that what is shown is out of date."""
+        self._failure = reason
         self._show_warning()
 
     def _show_warning(self) -> None:
         text = ""
-        if self._outdated:
-            text = "The last measurement failed: these results are old"
+        if self._failure:
+            text = self._failure
+            if self._wavefront is not None:
+                text += ". These results are old"
         elif self._wavefront.displacement.valid_fraction < VALID_WARNING_FRACTION:
             valid = self._wavefront.displacement.valid_fraction
             text = f"Warning: only {valid:.0%} of the pattern was tracked"
@@ -209,10 +220,11 @@ class ResultsView(QWidget):
 
         self.focal_length_label.setText(self._focal_length_text())
 
+        rms_terms = self.units_box.currentText() == RMS_TERMS
         hidden = {"piston"}
         hidden |= {ZERNIKE_TERMS[index][2] for index in subtracted}
         bars = [
-            (name, value * scale)
+            (name, value * scale * (edge_to_rms(name) if rms_terms else 1))
             for name, value in zip(wavefront.zernike_names, wavefront.zernike_rad)
             if name not in hidden
         ]
@@ -224,7 +236,7 @@ class ResultsView(QWidget):
         limit = 1.1 * max([abs(value) for _, value in bars] + [1e-3])
         self.zernike_plot.setXRange(-limit, limit, padding=0)
         self.zernike_plot.setYRange(-0.5, max(len(bars), 1) - 0.5, padding=0)
-        self.zernike_plot.setLabel("bottom", unit)
+        self.zernike_plot.setLabel("bottom", f"{unit} RMS" if rms_terms else unit)
 
         self._show_warning()
         self.phase_shown.emit(untilted, self._settings.wavelength_nm)

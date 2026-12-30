@@ -4,9 +4,9 @@ Same order, names and scaling as the MATLAB version: each polynomial reaches 1 a
 unit circle, and rows increase downwards (y is positive at the bottom of the image).
 """
 
+import math
 from collections.abc import Iterable
 from functools import lru_cache
-from math import factorial
 
 import numpy as np
 
@@ -35,14 +35,25 @@ def zernike_names(count: int) -> list[str]:
     return [name for _, _, name in ZERNIKE_TERMS[:count]]
 
 
+def edge_to_rms(name: str) -> float:
+    """Factor from a coefficient here (the value at the edge) to that term's own RMS.
+
+    RMS is what optical design programs such as Zemax and RayCrafter report.
+    """
+    n, m = next((n, m) for n, m, known in ZERNIKE_TERMS if known == name)
+    return 1 / math.sqrt((n + 1) * (1 if m == 0 else 2))
+
+
 def zernike_polynomial(n: int, m: int, radius: np.ndarray, angle: np.ndarray) -> np.ndarray:
     """Value of the polynomial of radial order ``n`` and azimuthal order ``m``."""
     order = abs(m)
     radial = np.zeros_like(radius)
     for k in range((n - order) // 2 + 1):
-        coefficient = (-1) ** k * factorial(n - k)
+        coefficient = (-1) ** k * math.factorial(n - k)
         coefficient /= (
-            factorial(k) * factorial((n + order) // 2 - k) * factorial((n - order) // 2 - k)
+            math.factorial(k)
+            * math.factorial((n + order) // 2 - k)
+            * math.factorial((n - order) // 2 - k)
         )
         radial += coefficient * radius ** (n - 2 * k)
 

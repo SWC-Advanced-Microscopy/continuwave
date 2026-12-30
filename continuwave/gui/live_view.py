@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRectF, pyqtSignal
-from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from continuwave.core.sensor import Region
 
@@ -41,6 +41,11 @@ class LiveView(QWidget):
         self.roi.sigRegionChangeFinished.connect(self._emit_region)
         self._view.addItem(self.roi)
 
+        self.message_label = QLabel()  # Above the image, always there so that nothing moves
+        self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet("color: #ff9f43; font-weight: bold")
+        self.message_label.setFixedHeight(2 * self.message_label.fontMetrics().lineSpacing() + 4)
+
         self.overlay_box = QCheckBox("Reference overlay")
         self.overlay_box.setChecked(True)
         self.overlay_box.setToolTip("Reference red, live green")
@@ -55,6 +60,7 @@ class LiveView(QWidget):
         boxes.addStretch()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.message_label)
         layout.addWidget(graphics)
         layout.addLayout(boxes)
 
@@ -83,9 +89,15 @@ class LiveView(QWidget):
     def show_frame(self, frame: np.ndarray) -> None:
         """Display a square frame."""
         self._frame = frame
+        self.image_item.setOpacity(1)
         if frame.shape[0] != self._side:
             self._set_side(frame.shape[0])
         self._redraw()
+
+    def show_message(self, message: str, image_is_old: bool) -> None:
+        """Show what the camera has to say. An image that is out of date is dimmed."""
+        self.message_label.setText(message)
+        self.image_item.setOpacity(0.25 if image_is_old else 1)
 
     def set_reference(self, reference: np.ndarray | None) -> None:
         """Set or clear the reference shown under the frames."""
