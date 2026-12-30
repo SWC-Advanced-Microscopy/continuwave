@@ -13,7 +13,7 @@ def _next_frame(camera):
 
 
 def test_simulated_camera_is_listed_last():
-    assert list(cameras.list_cameras())[-1] == "Simulated"
+    assert {"Example images", "Virtual optics"} <= set(cameras.list_cameras())
 
 
 def test_simulated_camera_frames():

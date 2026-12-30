@@ -7,6 +7,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from continuwave.core.sensor import SensorSettings
+
+MOST_FAILED_GRABS = 10  # In a row, before the camera is reported as faulty
 EXAMPLE_DIR = Path(__file__).resolve().parents[1] / "example_images"
 
 
@@ -26,6 +29,13 @@ class Camera:
     gain_range = (0.0, 24.0)
     exposure_us = 10_000.0
     gain = 0.0
+    scenes: tuple[str, ...] = ()  # What a simulated camera can look at
+    scene = ""
+    message = ""  # Shown to the user, e.g. why there is no image
+
+    def set_geometry(self, settings: SensorSettings) -> bool:
+        """Tell a simulated sensor its geometry. True if that changes its images."""
+        return False
 
     def start(self) -> None:
         """Start acquiring."""
@@ -48,7 +58,7 @@ class SimulatedCamera(Camera):
     Exposure and gain are stored but do not change the images.
     """
 
-    name = "Simulated"
+    name = "Example images"
     scenes = ("reference", "lens")
     frame_rate_hz = 30.0
     noise_frames = 4  # Precomputed, so that playing them costs nothing
@@ -104,7 +114,7 @@ def _synthetic_speckle(rng: np.random.Generator) -> list[np.ndarray]:
 
 
 class BaslerCamera(Camera):
-    """A Basler camera, through ``pypylon``. NOT YET TESTED ON HARDWARE.
+    """A Basler camera, through ``pypylon``. Tested only with Basler's emulated camera.
 
     ``pypylon`` is imported only when needed, so it need not be installed.
 
@@ -115,14 +125,17 @@ class BaslerCamera(Camera):
     """
 
     def __init__(self, serial_number: str):
-        from pypylon import pylon
+        from pypylon import genicam, pylon
 
-        self._pylon = pylon
+        self._pylon, self._genicam = pylon, genicam
+        self._grabbing = False
+        self._failed_grabs = 0
         info = pylon.DeviceInfo()
         info.SetSerialNumber(serial_number)
         self._camera = pylon.InstantCamera(pylon.TlFactory.GetInstance().CreateDevice(info))
         self._camera.Open()
         self._camera.PixelFormat.SetValue("Mono8")
+        self._run_freely()
         self.name = f"Basler {self._camera.GetDeviceInfo().GetModelName()} {serial_number}"
 
         # USB and GigE models name these settings differently
@@ -131,10 +144,25 @@ class BaslerCamera(Camera):
         self.exposure_range_us = (self._exposure.GetMin(), self._exposure.GetMax())
         self.gain_range = (self._gain.GetMin(), self._gain.GetMax())
 
+    def _run_freely(self) -> None:
+        """Turn off triggers and automatic exposure, which the camera may have been left with."""
+        selector, mode = self._camera.TriggerSelector, self._camera.TriggerMode
+        if self._genicam.IsWritable(selector) and self._genicam.IsAvailable(mode):
+            for trigger in selector.GetSymbolics():
+                if selector.TrySetValue(trigger):
+                    mode.TrySetValue("Off")
+        elif self._genicam.IsWritable(mode):
+            mode.SetValue("Off")
+
+        for automatic in (self._camera.ExposureAuto, self._camera.GainAuto):
+            if self._genicam.IsWritable(automatic):
+                automatic.SetValue("Off")
+
     def _node(self, *names: str):
         for name in names:
-            if self._camera.GetNodeMap().GetNode(name) is not None:
-                return getattr(self._camera, name)
+            node = getattr(self._camera, name)
+            if self._genicam.IsAvailable(node):
+                return node
         raise RuntimeError(f"The camera has none of the settings {names}")
 
     @property
@@ -162,21 +190,39 @@ class BaslerCamera(Camera):
         """Start acquiring, keeping only the latest image."""
         if not self._camera.IsGrabbing():
             self._camera.StartGrabbing(self._pylon.GrabStrategy_LatestImageOnly)
+        self._grabbing = True
+        self._failed_grabs = 0
 
     def stop(self) -> None:
         """Stop acquiring."""
+        self._grabbing = False
         self._camera.StopGrabbing()
 
     def latest_frame(self) -> np.ndarray | None:
-        """The newest frame, or None. Does not wait."""
-        if not self._camera.IsGrabbing():
+        """The newest frame, or None. Does not wait.
+
+        Raises
+        ------
+        RuntimeError
+            If the camera was disconnected or keeps failing.
+        """
+        if not self._grabbing:
             return None
+        if self._camera.IsCameraDeviceRemoved() or not self._camera.IsGrabbing():
+            raise RuntimeError("the camera stopped. Is it still connected?")
         result = self._camera.RetrieveResult(0, self._pylon.TimeoutHandling_Return)
         if not result.IsValid():
             return None
-        frame = result.Array.copy() if result.GrabSucceeded() else None
-        result.Release()
-        return frame
+        try:
+            if result.GrabSucceeded():
+                self._failed_grabs = 0
+                return result.Array.copy()
+            self._failed_grabs += 1
+            if self._failed_grabs >= MOST_FAILED_GRABS:
+                raise RuntimeError(f"images are not arriving: {result.GetErrorDescription()}")
+            return None
+        finally:
+            result.Release()
 
     def close(self) -> None:
         """Release the camera."""
@@ -185,7 +231,9 @@ class BaslerCamera(Camera):
 
 
 def list_cameras() -> dict[str, Callable[[], Camera]]:
-    """Available cameras, by name, each with the function that opens it. Simulated is last."""
+    """Available cameras, by name, each with the function that opens it. Real ones are first."""
+    from continuwave.core import raycrafter_link, simulated_cameras  # They build on this module
+
     cameras: dict[str, Callable[[], Camera]] = {}
     try:
         from pypylon import pylon
@@ -197,4 +245,8 @@ def list_cameras() -> dict[str, Callable[[], Camera]]:
     except Exception:  # pypylon is absent, or the Basler driver failed
         pass
     cameras[SimulatedCamera.name] = SimulatedCamera
+    virtual = simulated_cameras.VirtualOpticsCamera
+    cameras[virtual.name] = virtual
+    if raycrafter_link.is_installed():
+        cameras[simulated_cameras.RayCrafterCamera.name] = simulated_cameras.RayCrafterCamera
     return cameras

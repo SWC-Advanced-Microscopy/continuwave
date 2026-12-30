@@ -72,6 +72,14 @@ class LiveView(QWidget):
         top = int(np.clip(round(self.roi.pos().y()), 0, self._side - side))
         return Region(left, top, side)
 
+    def set_region(self, region: Region | None) -> None:
+        """Move the region of interest, or turn it off."""
+        self.roi_box.setChecked(region is not None)
+        if region is not None:
+            self.roi.setPos((region.left, region.top), finish=False)
+            self.roi.setSize((region.side, region.side), finish=False)
+        self._emit_region()
+
     def show_frame(self, frame: np.ndarray) -> None:
         """Display a square frame."""
         self._frame = frame

@@ -4,6 +4,7 @@ Same order, names and scaling as the MATLAB version: each polynomial reaches 1 a
 unit circle, and rows increase downwards (y is positive at the bottom of the image).
 """
 
+from collections.abc import Iterable
 from functools import lru_cache
 from math import factorial
 
@@ -66,11 +67,25 @@ def _fit_matrices(side: int, count: int) -> tuple[np.ndarray, np.ndarray]:
     return inside, np.linalg.pinv(basis)
 
 
-def subtract_tilt(phase: np.ndarray) -> np.ndarray:
-    """Return a square phase image without the tilt found within its inscribed circle."""
-    _, vertical, horizontal = fit_zernikes(phase, 3)
-    axis = (np.arange(phase.shape[0]) + 0.5) * 2 / phase.shape[0] - 1
-    return phase - horizontal * axis[None, :] - vertical * axis[:, None]
+def zernike_surface(index: int, side: int) -> np.ndarray:
+    """One term of ``ZERNIKE_TERMS`` over a whole square image, 1 at the edge of its circle."""
+    axis = (np.arange(side) + 0.5) * 2 / side - 1
+    return zernike_surface_at(index, *np.meshgrid(axis, axis))
+
+
+def zernike_surface_at(index: int, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """One term of ``ZERNIKE_TERMS`` at positions where the circle has a radius of 1."""
+    n, m, _ = ZERNIKE_TERMS[index]
+    return zernike_polynomial(n, m, np.hypot(x, y), np.arctan2(y, x))
+
+
+def subtract_terms(phase: np.ndarray, indices: Iterable[int]) -> np.ndarray:
+    """Return a square phase image without some of the ``ZERNIKE_TERMS``, given by index."""
+    coefficients = fit_zernikes(phase, len(ZERNIKE_TERMS))
+    remaining = phase.copy()
+    for index in indices:
+        remaining -= coefficients[index] * zernike_surface(index, phase.shape[0])
+    return remaining
 
 
 def fit_zernikes(phase: np.ndarray, count: int = 13) -> np.ndarray:

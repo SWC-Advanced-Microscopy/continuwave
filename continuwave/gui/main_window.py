@@ -13,10 +13,12 @@ from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QSplitter
 from continuwave.core import files
 from continuwave.core.cameras import Camera, SimulatedCamera, list_cameras
 from continuwave.core.sensor import SensorSettings, square_crop
+from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
 from continuwave.gui.live_view import LiveView
+from continuwave.gui.psf_window import PsfWindow
 from continuwave.gui.results_view import ResultsView
 from continuwave.gui.settings_panel import SettingsPanel
-from continuwave.gui.worker import Measurement, MeasurementWorker
+from continuwave.gui.worker import FrameSource, Measurement, MeasurementWorker
 
 POLL_INTERVAL_MS = 5  # How often the camera is asked for a new frame
 
@@ -36,7 +38,7 @@ class MainWindow(QMainWindow):
     settings_for_worker = pyqtSignal(object)
     reference_for_worker = pyqtSignal(object)
     region_for_worker = pyqtSignal(object)
-    measure_requested = pyqtSignal(object)
+    measure_requested = pyqtSignal(object, object)  # Image, FrameSource
 
     def __init__(self, simulated: bool = False, settings_path: str | Path = files.SETTINGS_PATH):
         super().__init__()
@@ -47,6 +49,7 @@ class MainWindow(QMainWindow):
         self.camera: Camera | None = None
 
         self.frame: np.ndarray | None = None  # Square image: the next to be measured
+        self._frame_source = FrameSource("unknown")
         self.reference: np.ndarray | None = None
         self.measurement: Measurement | None = None  # The last one
         self.busy = False  # A measurement is under way. Never more than one
@@ -71,8 +74,16 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(splitter)
         self.resize(1450, 820)
 
+        self.psf_window = PsfWindow(self)
+        self.psf_window.set_wavelength(settings.wavelength_nm)
+        self.results_view.phase_shown.connect(self.psf_window.set_wavefront)
+
         self._make_actions()
         self.frame_label = QLabel()
+        self.camera_label = QLabel()  # Apart from the other messages, which it must not hide
+        self._camera_message = ""
+        self._frame_from_file = self._reference_from_file = False
+        self.statusBar().addPermanentWidget(self.camera_label)
         self.statusBar().addPermanentWidget(self.frame_label)
 
         self.worker_thread = QThread()
@@ -91,6 +102,7 @@ class MainWindow(QMainWindow):
         self.settings_panel.camera_selected.connect(self._on_camera_selected)
         self.settings_panel.camera_changed.connect(self._on_camera_changed)
         self.settings_panel.scene_box.currentTextChanged.connect(self._on_scene)
+        self.settings_panel.optics_changed.connect(self._on_optics)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll_camera)
@@ -122,6 +134,8 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         self.video_action = add("Stop video", "V", self._toggle_video)
         toolbar.addSeparator()
+        self.psf_action = add("PSF", "P", self.psf_window.show)
+        toolbar.addSeparator()
         self.save_action = add("Save", "Ctrl+S", self._ask_save)
         self.load_action = add("Load", "Ctrl+O", self._ask_load)
 
@@ -132,18 +146,26 @@ class MainWindow(QMainWindow):
         self._close_camera()
         try:
             self.camera = self._cameras[name]()
-            if "exposure_us" in self._stored:
-                self.camera.exposure_us = float(self._stored["exposure_us"])
-            if "gain" in self._stored:
-                self.camera.gain = float(self._stored["gain"])
         except Exception as error:  # Camera drivers raise their own types
             self._report(f"Could not open {name}: {error}")
             self._close_camera()
             self.camera = SimulatedCamera()
+        self._restore_camera_settings()
         self.settings_panel.show_camera(self.camera)
-        self._on_scene(self.settings_panel.scene_box.currentText())
+        self.camera.set_geometry(self.settings_panel.settings())
         self.video_running = False
         self.start_video()
+
+    def _restore_camera_settings(self) -> None:
+        """Set the exposure and gain that this camera was last used with, if they are known."""
+        try:
+            stored = self._stored["cameras"][self.camera.name]
+            self.camera.exposure_us = float(stored["exposure_us"])
+            self.camera.gain = float(stored["gain"])
+        except (KeyError, TypeError, ValueError):
+            pass  # Never stored, or the file was damaged: keep the camera's own values
+        except Exception as error:  # Camera drivers raise their own types
+            self._report(f"Camera: {error}")
 
     def start_video(self) -> None:
         """Show frames from the camera."""
@@ -189,14 +211,18 @@ class MainWindow(QMainWindow):
             self.live_action.setChecked(False)
             self.stop_video()
             return
+        if self.camera.message != self._camera_message:
+            self._camera_message = self.camera.message
+            self.camera_label.setText(self._camera_message)
         if frame is None:
             return
-        self._show_frame(square_crop(frame))
+        self._show_frame(square_crop(frame), FrameSource(self.camera.name))
+        self._frame_from_file = False
         if self.live_action.isChecked():
             self.measure()
 
-    def _show_frame(self, frame: np.ndarray) -> None:
-        self.frame = frame
+    def _show_frame(self, frame: np.ndarray, source: FrameSource) -> None:
+        self.frame, self._frame_source = frame, source
         if self.reference is not None and self.reference.shape != frame.shape:
             self.clear_reference()
             self._report("The reference was cleared: the image size changed")
@@ -218,6 +244,7 @@ class MainWindow(QMainWindow):
             self._report("There is no image yet")
             return
         self.reference = image.copy()
+        self._reference_from_file = self._frame_from_file
         self.reference_for_worker.emit(self.reference)
         self.live_view.set_reference(self.reference)
 
@@ -237,7 +264,7 @@ class MainWindow(QMainWindow):
         else:
             self.busy = True
             self._measure_again = False
-            self.measure_requested.emit(self.frame)
+            self.measure_requested.emit(self.frame, self._frame_source)
 
     def _on_live(self, on: bool) -> None:
         self._finish_times.clear()
@@ -252,14 +279,14 @@ class MainWindow(QMainWindow):
     def _on_measured(self, measurement: Measurement) -> None:
         self.busy = False
         self.measurement = measurement
-        self.results_view.show_wavefront(measurement.wavefront)
+        self.results_view.show_wavefront(measurement.wavefront, measurement.settings)
 
         rate = None
         if self.live_action.isChecked():
-            self._finish_times.append(time.monotonic())
+            self._finish_times.append(time.perf_counter())
             if len(self._finish_times) > 1:
                 elapsed = self._finish_times[-1] - self._finish_times[0]
-                rate = (len(self._finish_times) - 1) / elapsed
+                rate = (len(self._finish_times) - 1) / max(elapsed, 1e-6)
         self.results_view.show_timing(measurement.duration_s, rate)
         self.statusBar().clearMessage()
         if self._measure_again:
@@ -267,21 +294,35 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, message: str) -> None:
         self.busy = False
+        self.measurement = None  # So that old results cannot be saved as if they were these
+        self.results_view.show_failure()
         self._report(message)
         if self._measure_again:
             self.measure()
 
     # Settings
 
-    def _on_settings(self, settings: SensorSettings) -> None:
+    def _apply_settings(self, settings: SensorSettings) -> bool:
+        """Pass the settings on. True if they change the images of a simulated camera."""
         self.settings_for_worker.emit(settings)
+        self.psf_window.set_wavelength(settings.wavelength_nm)
+        return self.camera.set_geometry(settings)
+
+    def _on_settings(self, settings: SensorSettings) -> None:
+        camera_changed = self._apply_settings(settings)
+        # A reference from a file stays: the file can be measured again with better settings
+        if camera_changed and self.reference is not None and not self._reference_from_file:
+            self.clear_reference()
+            self._report("The reference was cleared: the simulated sensor changed")
         self._save_settings()
 
     def _on_camera_selected(self, name: str) -> None:
-        if name != self.camera.name:
+        # Selecting the same camera again reopens it if it had stopped, e.g. after unplugging it
+        if name != self.camera.name or not self.video_running:
             self.live_action.setChecked(False)
-            self._stored.pop("exposure_us", None)  # They belong to the previous camera
-            self._stored.pop("gain", None)
+            if name != self.camera.name:
+                self.clear_reference()  # Every diffuser has its own pattern
+                self.frame = None
             self.open_camera(name)
             self._stored["camera"] = self.camera.name
             self._save_settings()
@@ -293,12 +334,20 @@ class MainWindow(QMainWindow):
         except Exception as error:
             self._report(f"Camera: {error}")
             return
-        self._stored.update(exposure_us=self.camera.exposure_us, gain=self.camera.gain)
+        cameras = self._stored.get("cameras")
+        self._stored["cameras"] = cameras if isinstance(cameras, dict) else {}
+        self._stored["cameras"][self.camera.name] = {
+            "exposure_us": self.camera.exposure_us,
+            "gain": self.camera.gain,
+        }
         self._save_settings()
 
     def _on_scene(self, scene: str) -> None:
-        if isinstance(self.camera, SimulatedCamera):
-            self.camera.scene = scene
+        self.camera.scene = scene
+
+    def _on_optics(self, optics: VirtualOptics) -> None:
+        if isinstance(self.camera, VirtualOpticsCamera):
+            self.camera.optics = optics
 
     def _save_settings(self) -> None:
         try:
@@ -323,7 +372,8 @@ class MainWindow(QMainWindow):
                 last.wavefront.zernike_names,
                 last.wavefront.zernike_rad,
                 last.acquired,
-                self.camera.name,
+                last.camera_name,
+                last.region,
             )
         except (OSError, ValueError) as error:
             self._report(f"Not saved: {error}")
@@ -342,10 +392,13 @@ class MainWindow(QMainWindow):
 
         settings = replace(self.settings_panel.settings(), **saved.settings_changes())
         self.settings_panel.show_settings(settings)
-        self.settings_for_worker.emit(settings)
+        self._apply_settings(settings)
 
         self.clear_reference()
-        self._show_frame(square_crop(saved.test))
+        source = FrameSource(saved.camera_name(), saved.acquired())
+        self._show_frame(square_crop(saved.test), source)
+        self._frame_from_file = True
+        self.live_view.set_region(saved.region())
         self.set_reference(square_crop(saved.reference))
         self.measure()
 

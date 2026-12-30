@@ -2,21 +2,27 @@
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMenu,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from continuwave.core.sensor import Wavefront
-from continuwave.core.zernike import subtract_tilt
+from continuwave.core.focal_length import focal_length_m, longest_focal_length_m
+from continuwave.core.psf import strehl_ratio
+from continuwave.core.sensor import SensorSettings, Wavefront
+from continuwave.core.zernike import ZERNIKE_TERMS, subtract_terms
 
 VALID_WARNING_FRACTION = 0.9
+TILT_TERMS = (1, 2)  # Indices in ZERNIKE_TERMS
 UNITS = {"radians": ("rad", 1.0), "waves": ("waves", 1 / (2 * np.pi))}
 
 
@@ -52,6 +58,9 @@ class MapPlot(pg.GraphicsLayoutWidget):
 class ResultsView(QWidget):
     """Everything calculated by a measurement."""
 
+    # Phase (rad) without tilt or the terms subtracted, and the wavelength (nm)
+    phase_shown = pyqtSignal(object, float)
+
     def __init__(self):
         super().__init__()
         self.phase_map = MapPlot("Phase")
@@ -73,7 +82,30 @@ class ResultsView(QWidget):
         self.subtract_tilt_box.setToolTip("Show the wavefront without tilt")
         self.subtract_tilt_box.toggled.connect(self._redraw)
 
+        self.terms_button = QToolButton()
+        self.terms_button.setToolTip("Zernike terms to subtract")
+        self.terms_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.terms_button)
+        self.term_actions = {}
+        for index, (_, _, name) in enumerate(ZERNIKE_TERMS):
+            if index > max(TILT_TERMS):  # Piston is never shown, and tilt has its own box
+                action = menu.addAction(name.capitalize())
+                action.setCheckable(True)
+                action.toggled.connect(self._on_terms)
+                self.term_actions[index] = action
+        self.terms_button.setMenu(menu)
+        self.terms_button.setText("Subtract terms (00)")
+        self.terms_button.setFixedWidth(self.terms_button.sizeHint().width())
+        self.terms_button.setText("Subtract terms")
+
         self.stats_label = QLabel("No measurement yet")
+        self.focal_length_label = QLabel()
+        self.lens_distance_box = QDoubleSpinBox()
+        self.lens_distance_box.setRange(0, 10_000)
+        self.lens_distance_box.setDecimals(1)
+        self.lens_distance_box.setKeyboardTracking(False)
+        self.lens_distance_box.setToolTip("Gap, if the reference is collimated")
+        self.lens_distance_box.valueChanged.connect(self._redraw)
         self.timing_label = QLabel()
         self.warning_label = QLabel()
         self.warning_label.setStyleSheet("color: #ff9f43; font-weight: bold")
@@ -81,8 +113,15 @@ class ResultsView(QWidget):
         controls = QHBoxLayout()
         controls.addWidget(self.units_box)
         controls.addWidget(self.subtract_tilt_box)
+        controls.addWidget(self.terms_button)
         controls.addStretch()
         controls.addWidget(self.timing_label, alignment=Qt.AlignmentFlag.AlignRight)
+
+        focal_length_row = QHBoxLayout()
+        focal_length_row.addWidget(self.focal_length_label)
+        focal_length_row.addStretch()
+        focal_length_row.addWidget(QLabel("Lens to diffuser (mm)"))
+        focal_length_row.addWidget(self.lens_distance_box)
 
         plots = QGridLayout()
         plots.addWidget(self.phase_map, 0, 0, 1, 2)
@@ -98,31 +137,65 @@ class ResultsView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(controls)
         layout.addWidget(self.stats_label)
+        layout.addLayout(focal_length_row)
         layout.addWidget(self.warning_label)
         layout.addLayout(plots, stretch=1)
 
         self._wavefront: Wavefront | None = None
+        self._settings: SensorSettings | None = None
+        self._outdated = False  # The last measurement failed, so an older one is shown
 
-    def show_wavefront(self, wavefront: Wavefront) -> None:
-        """Display a new result."""
-        self._wavefront = wavefront
+    def show_wavefront(self, wavefront: Wavefront, settings: SensorSettings) -> None:
+        """Display a new result and remember the settings it was measured with."""
+        self._wavefront, self._settings = wavefront, settings
+        self._outdated = False
         self._redraw()
+
+    def show_failure(self) -> None:
+        """Mark what is shown as out of date, because the last measurement failed."""
+        self._outdated = True
+        self._show_warning()
+
+    def _show_warning(self) -> None:
+        text = ""
+        if self._outdated:
+            text = "The last measurement failed: these results are old"
+        elif self._wavefront.displacement.valid_fraction < VALID_WARNING_FRACTION:
+            valid = self._wavefront.displacement.valid_fraction
+            text = f"Warning: only {valid:.0%} of the pattern was tracked"
+        self.warning_label.setText(text)
 
     def show_timing(self, duration_s: float, rate_hz: float | None) -> None:
         """Display the calculation time and, in live mode, the measurement rate."""
         rate = "" if rate_hz is None else f",  {rate_hz:.1f} measurements/s"
         self.timing_label.setText(f"{duration_s * 1000:.0f} ms{rate}")
 
+    def _focal_length_text(self) -> str:
+        if self._wavefront.displacement.valid_fraction < VALID_WARNING_FRACTION:
+            return "Focal length: unknown, too little of the pattern was tracked"
+        length_m = focal_length_m(self._wavefront, self._settings, self.lens_distance_box.value())
+        if length_m is None:
+            limit = _format_length(longest_focal_length_m(self._wavefront, self._settings))
+            return f"Focal length: none, or longer than {limit}"
+        return f"Focal length relative to reference: {_format_length(length_m)}"
+
+    def _on_terms(self) -> None:
+        count = sum(action.isChecked() for action in self.term_actions.values())
+        self.terms_button.setText(f"Subtract terms ({count})" if count else "Subtract terms")
+        self._redraw()
+
     def _redraw(self) -> None:
         wavefront = self._wavefront
         if wavefront is None:
             return
         unit, scale = UNITS[self.units_box.currentText()]
-        without_tilt = self.subtract_tilt_box.isChecked()
-        phase = wavefront.phase_rad
-        if without_tilt:
-            phase = subtract_tilt(phase)
-        phase = phase * scale
+        terms = [index for index, action in self.term_actions.items() if action.isChecked()]
+        # Tilt only moves the focal spot, so it never counts in the Strehl ratio
+        untilted = subtract_terms(wavefront.phase_rad, [*TILT_TERMS, *terms])
+        if self.subtract_tilt_box.isChecked():
+            subtracted, phase = [*TILT_TERMS, *terms], untilted * scale
+        else:
+            subtracted, phase = terms, subtract_terms(wavefront.phase_rad, terms) * scale
         self.phase_map.set_map(phase, unit)
         self.x_map.set_map(wavefront.displacement.x_px, "px")
         self.y_map.set_map(wavefront.displacement.y_px, "px")
@@ -130,33 +203,38 @@ class ResultsView(QWidget):
         inside = _inside_circle(phase.shape[0])
         values = phase[inside]
         self.stats_label.setText(
-            f"Peak to valley {np.ptp(values):.3f} {unit}     RMS {values.std():.3f} {unit}"
+            f"Peak to valley {np.ptp(values):.3f} {unit}     RMS {values.std():.3f} {unit}     "
+            f"Strehl ratio {strehl_ratio(untilted):.2f}"
         )
 
+        self.focal_length_label.setText(self._focal_length_text())
+
         hidden = {"piston"}
-        if without_tilt:
-            hidden |= {"vertical tilt", "horizontal tilt"}
-        terms = [
+        hidden |= {ZERNIKE_TERMS[index][2] for index in subtracted}
+        bars = [
             (name, value * scale)
             for name, value in zip(wavefront.zernike_names, wavefront.zernike_rad)
             if name not in hidden
         ]
-        positions = np.arange(len(terms))
-        self.zernike_bars.setOpts(y=positions, width=[value for _, value in terms])
+        positions = np.arange(len(bars))
+        self.zernike_bars.setOpts(y=positions, width=[value for _, value in bars])
         self.zernike_plot.getAxis("left").setTicks(
-            [[(position, _short_name(name)) for position, (name, _) in zip(positions, terms)]]
+            [[(position, _short_name(name)) for position, (name, _) in zip(positions, bars)]]
         )
-        limit = 1.1 * max([abs(value) for _, value in terms] + [1e-3])
+        limit = 1.1 * max([abs(value) for _, value in bars] + [1e-3])
         self.zernike_plot.setXRange(-limit, limit, padding=0)
-        self.zernike_plot.setYRange(-0.5, max(len(terms), 1) - 0.5, padding=0)
+        self.zernike_plot.setYRange(-0.5, max(len(bars), 1) - 0.5, padding=0)
         self.zernike_plot.setLabel("bottom", unit)
 
-        valid = wavefront.displacement.valid_fraction
-        self.warning_label.setText(
-            f"Warning: only {valid:.0%} of the pattern was tracked"
-            if valid < VALID_WARNING_FRACTION
-            else ""
-        )
+        self._show_warning()
+        self.phase_shown.emit(untilted, self._settings.wavelength_nm)
+
+
+def _format_length(length_m: float) -> str:
+    """Three significant figures, in mm below one metre."""
+    if abs(length_m) < 1:
+        return f"{length_m * 1000:.3g} mm"
+    return f"{length_m:.3g} m" if abs(length_m) < 1000 else f"{length_m:.0f} m"
 
 
 def _short_name(name: str) -> str:

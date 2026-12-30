@@ -14,18 +14,19 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from continuwave.core.cameras import Camera, SimulatedCamera
-from continuwave.core.sensor import SensorSettings
+from continuwave.core.cameras import Camera
+from continuwave.core.sensor import SETTING_LIMITS, SensorSettings
+from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
 from continuwave.core.zernike import ZERNIKE_TERMS
 
-# name of the setting: label, lowest, highest, decimals (None for whole numbers)
+# name of the setting: label, decimals (None for whole numbers)
 NUMBER_SETTINGS = {
-    "pixel_size_um": ("Pixel size (µm)", 0.1, 100, 2),
-    "wavelength_nm": ("Wavelength (nm)", 200, 2000, 1),
-    "diffuser_distance_mm": ("Diffuser distance (mm)", 0.1, 1000, 2),
-    "frame_scale": ("Frame scale", 0.05, 1, 2),
-    "grid_points": ("Grid points", 8, 256, None),
-    "zernike_count": ("Zernike terms", 1, len(ZERNIKE_TERMS), None),
+    "pixel_size_um": ("Pixel size (µm)", 2),
+    "wavelength_nm": ("Wavelength (nm)", 1),
+    "diffuser_distance_mm": ("Diffuser distance (mm)", 2),
+    "frame_scale": ("Frame scale", 2),
+    "grid_points": ("Grid points", None),
+    "zernike_count": ("Zernike terms", None),
 }
 
 
@@ -44,14 +45,15 @@ class SettingsPanel(QWidget):
     settings_changed = pyqtSignal(object)  # SensorSettings
     camera_selected = pyqtSignal(str)
     camera_changed = pyqtSignal()  # Exposure or gain
+    optics_changed = pyqtSignal(object)  # VirtualOptics
 
     def __init__(self, settings: SensorSettings, camera_names: list[str]):
         super().__init__()
         sensor_group = QGroupBox("Sensor")
         sensor_form = QFormLayout(sensor_group)
         self.boxes = {}
-        for name, (label, low, high, decimals) in NUMBER_SETTINGS.items():
-            box = _number_box(low, high, decimals)
+        for name, (label, decimals) in NUMBER_SETTINGS.items():
+            box = _number_box(*SETTING_LIMITS[name], decimals)
             box.valueChanged.connect(self._emit_settings)
             sensor_form.addRow(label, box)
             self.boxes[name] = box
@@ -71,7 +73,6 @@ class SettingsPanel(QWidget):
         self.gain_box.valueChanged.connect(self.camera_changed)
 
         self.scene_box = QComboBox()
-        self.scene_box.addItems(SimulatedCamera.scenes)
         self.scene_box.setToolTip("What the simulated camera sees")
         # Keeps its room when hidden, so that nothing moves
         policy = self.scene_box.sizePolicy()
@@ -87,8 +88,10 @@ class SettingsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(sensor_group)
         layout.addWidget(camera_group)
+        layout.addWidget(self._make_optics_group())  # Last, so that hiding it moves nothing
         layout.addStretch()
 
+        self._showing_optics = False
         self._settings = settings
         self.show_settings(settings)
 
@@ -119,7 +122,59 @@ class SettingsPanel(QWidget):
             box.setRange(*limits)
             box.setValue(value)
             box.blockSignals(False)
-        self.scene_box.setVisible(isinstance(camera, SimulatedCamera))
+        self.scene_box.blockSignals(True)
+        self.scene_box.clear()
+        self.scene_box.addItems(camera.scenes)
+        self.scene_box.setCurrentText(camera.scene)
+        self.scene_box.blockSignals(False)
+        self.scene_box.setVisible(bool(camera.scenes))
+
+        self.optics_group.setVisible(isinstance(camera, VirtualOpticsCamera))
+        if isinstance(camera, VirtualOpticsCamera):
+            self._show_optics(camera.optics)
+
+    def _make_optics_group(self) -> QGroupBox:
+        """Controls of the virtual optics."""
+        self.optics_group = QGroupBox("Virtual optics")
+        form = QFormLayout(self.optics_group)
+        self.focal_length_box = _number_box(-100_000, 100_000, 0)
+        self.focal_length_box.setToolTip("0 for no lens")
+        self.lens_gap_box = _number_box(0, 10_000, 1)
+        self.aberration_box = QComboBox()
+        self.aberration_box.addItems([name for _, _, name in ZERNIKE_TERMS[1:]])
+        self.amplitude_box = _number_box(-200, 200, 1)
+        form.addRow("Focal length (mm)", self.focal_length_box)
+        form.addRow("Lens to diffuser (mm)", self.lens_gap_box)
+        form.addRow("Aberration", self.aberration_box)
+        form.addRow("Amplitude (rad)", self.amplitude_box)
+        for box in (self.focal_length_box, self.lens_gap_box, self.amplitude_box):
+            box.valueChanged.connect(self._emit_optics)
+        self.aberration_box.currentIndexChanged.connect(self._emit_optics)
+        return self.optics_group
+
+    def _show_optics(self, optics: VirtualOptics) -> None:
+        boxes = (
+            (self.focal_length_box.setValue, optics.focal_length_mm),
+            (self.lens_gap_box.setValue, optics.lens_gap_mm),
+            (self.aberration_box.setCurrentIndex, optics.aberration_index - 1),
+            (self.amplitude_box.setValue, optics.aberration_rad),
+        )
+        self._showing_optics = True
+        for set_value, value in boxes:
+            set_value(value)
+        self._showing_optics = False
+
+    def _emit_optics(self) -> None:
+        if self._showing_optics:
+            return
+        self.optics_changed.emit(
+            VirtualOptics(
+                self.focal_length_box.value(),
+                self.lens_gap_box.value(),
+                self.aberration_box.currentIndex() + 1,
+                self.amplitude_box.value(),
+            )
+        )
 
     def _emit_settings(self) -> None:
         values = {name: box.value() for name, box in self.boxes.items()}
