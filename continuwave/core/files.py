@@ -32,7 +32,7 @@ class SavedMeasurement:
     reference: np.ndarray
     test: np.ndarray
     metadata: dict[str, float | str]
-    zernike_rad: dict[str, float]
+    zernikes: dict[str, float]  # As the program that wrote the file defines them
 
     def settings_changes(self) -> dict[str, float]:
         """The settings recorded in the file, ready for ``dataclasses.replace``."""
@@ -79,7 +79,7 @@ def save_measurement(
     test: np.ndarray,
     settings: SensorSettings,
     zernike_names: list[str],
-    zernike_rad: np.ndarray,
+    zernike_waves: np.ndarray,
     acquired: datetime,
     camera_name: str,
     region: Region | None = None,
@@ -102,7 +102,10 @@ def save_measurement(
     ]
     if region is not None:
         lines.append(f"region:{region.left} {region.top} {region.side}")
-    lines += [f"zernCoef {name}:{value:.3f}" for name, value in zip(zernike_names, zernike_rad)]
+    lines.append("zernConvention:Zemax standard (waves RMS)")
+    for name, value in zip(zernike_names, zernike_waves):
+        name = name.replace("°", " deg").replace("θ", " theta")  # TIFF text must be ASCII
+        lines.append(f"zernCoef {name}:{value:.4f}")
 
     with tifffile.TiffWriter(path) as tiff:
         for image_id, image in (("refImage", reference), ("testImage", test)):

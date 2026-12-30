@@ -76,7 +76,7 @@ class MainWindow(QMainWindow):
 
         self.psf_window = PsfWindow(self)
         self.psf_window.set_wavelength(settings.wavelength_nm)
-        self.results_view.phase_shown.connect(self.psf_window.set_wavefront)
+        self.results_view.opd_shown.connect(self.psf_window.set_wavefront)
 
         self._make_actions()
         self.frame_label = QLabel()
@@ -211,17 +211,21 @@ class MainWindow(QMainWindow):
             return
         state = (self.camera.message, self.camera.has_no_image)
         if state != self._camera_state:
-            self._camera_state = state
-            self.live_view.show_message(*state)
+            self._show_camera_state(*state)
             if self.camera.has_no_image:
                 self.frame = None  # Nothing to measure
-                self.results_view.show_failure("The camera has no image")
+                self._measure_again = False
         if frame is None:
             return
         self._show_frame(square_crop(frame), FrameSource(self.camera.name))
         self._frame_from_file = False
         if self.live_action.isChecked():
             self.measure()
+
+    def _show_camera_state(self, message: str, has_no_image: bool) -> None:
+        self._camera_state = (message, has_no_image)
+        self.live_view.show_message(message, has_no_image)
+        self.results_view.show_camera_has_image(not has_no_image)
 
     def _show_frame(self, frame: np.ndarray, source: FrameSource) -> None:
         self.frame, self._frame_source = frame, source
@@ -259,8 +263,10 @@ class MainWindow(QMainWindow):
 
     def measure(self) -> None:
         """Measure the current frame. If one is under way, measure the newest when it ends."""
-        if self.reference is None or self.frame is None:
+        if self.reference is None:
             self._report("Set a reference image first")
+        elif self.frame is None:
+            self._report("There is no image to measure")
         elif self.busy:
             self._measure_again = True
         else:
@@ -372,7 +378,7 @@ class MainWindow(QMainWindow):
                 last.test,
                 last.settings,
                 last.wavefront.zernike_names,
-                last.wavefront.zernike_rad,
+                last.wavefront.zernike_waves,
                 last.acquired,
                 last.camera_name,
                 last.region,
@@ -391,6 +397,7 @@ class MainWindow(QMainWindow):
             return
         self.live_action.setChecked(False)
         self.stop_video()
+        self._show_camera_state("", False)  # About the camera, not the file
 
         settings = replace(self.settings_panel.settings(), **saved.settings_changes())
         self.settings_panel.show_settings(settings)

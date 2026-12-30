@@ -54,10 +54,7 @@ def main() -> None:
             f"{np.percentile(times_ms, 95):.1f} ms (95%): {matlab_ms / python_ms:.0f}x faster"
         )
 
-        columns = {
-            "MATLAB": matlab["zernCoefs"].ravel(),
-            "Python": wavefront.zernike_rad,
-        }
+        columns = {"Python": wavefront.zernike_waves}
         if "trueX" in data:
             moved = wavefront.displacement
             demons = matlab["fullGradients"] * 2  # Found at half size
@@ -65,22 +62,19 @@ def main() -> None:
                 f"  displacement error: MATLAB {rms_error_px(demons[..., 0], demons[..., 1], data):.3f} px, "
                 f"Python {rms_error_px(moved.x_px, moved.y_px, data):.3f} px"
             )
-            # The true wavefront, in the radians of the default settings
+            # The true wavefront, in the waves of the default settings
             settings = sensor.settings
-            to_rad = (
-                2
-                * np.pi
-                * settings.pixel_size_um**2
-                / (settings.wavelength_nm * settings.diffuser_distance_mm)
+            to_waves = -(settings.pixel_size_um**2) / (
+                settings.wavelength_nm * settings.diffuser_distance_mm
             )
             columns["truth"] = fit_zernikes(
-                to_rad * integrate_gradient(data["trueX"], data["trueY"])
+                to_waves * integrate_gradient(data["trueX"], data["trueY"])
             )
 
-        print(f"  {'Zernike terms (rad)':32s}" + "".join(f"{name:>10s}" for name in columns))
+        print(f"  {'Zernike terms (waves)':32s}" + "".join(f"{name:>10s}" for name in columns))
         for index, name in enumerate(wavefront.zernike_names):
             print(
-                f"  {name:32s}" + "".join(f"{values[index]:10.2f}" for values in columns.values())
+                f"  {name:32s}" + "".join(f"{values[index]:10.3f}" for values in columns.values())
             )
 
 

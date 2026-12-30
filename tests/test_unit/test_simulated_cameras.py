@@ -63,11 +63,11 @@ def test_virtual_lenses_and_aberrations(virtual):
         assert measured_m * 1000 == pytest.approx(focal_length_mm, rel=0.005)
 
     for index in (1, 4, 7, 10):
-        virtual.optics = VirtualOptics(aberration_index=index, aberration_rad=10)
+        virtual.optics = VirtualOptics(aberration_index=index, aberration_waves=0.6)
         expected = np.zeros(15)
-        expected[index] = 10
-        measured = sensor.measure(wait_for_frame(virtual)).zernike_rad
-        np.testing.assert_allclose(measured, expected, atol=0.25)
+        expected[index] = 0.6
+        measured = sensor.measure(wait_for_frame(virtual)).zernike_waves
+        np.testing.assert_allclose(measured, expected, atol=0.02)
 
 
 def test_exposure_brightens_the_image(virtual):
@@ -113,7 +113,7 @@ def test_shadow_inside_the_beam_is_dark():
 
 def test_rays_that_cross_beside_the_chip_do_not_matter(virtual):
     virtual.set_geometry(SensorSettings(diffuser_distance_mm=10))
-    virtual.optics = VirtualOptics(aberration_index=11, aberration_rad=50)
+    virtual.optics = VirtualOptics(aberration_index=12, aberration_waves=2.5)
     virtual.start()
     assert wait_for_frame(virtual).mean() > 20
 
@@ -195,6 +195,9 @@ def test_raycrafter_design(raycrafter_window):
         tools.set_detector(width_mm=30, height_mm=30)  # The beam is 20 mm wide
         camera.scene = "RayCrafter design"
         wait_for_message(camera, "of the chip")
+        camera.set_geometry(SensorSettings(diffuser_distance_mm=16, wavelength_nm=920))
+        wait_for_message(camera, "set that here too. Light fills")
+        camera.set_geometry(SETTINGS)
         assert not camera.has_no_image
 
         tools.set_image_z(50 + 10)

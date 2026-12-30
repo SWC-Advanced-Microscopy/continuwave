@@ -29,11 +29,12 @@ back from there to where the diffuser would be.
 
 ### Comparing with RayCrafter's Zernike coefficients
 
-- Choose the units **waves, RMS terms**: RayCrafter gives the RMS of each term.
+Both programs use Zemax's definition, but two things differ:
+
 - RayCrafter fits the whole beam and ContinuWave the largest circle on the chip. If the beam has `k`
-  times the radius of that circle, astigmatism and defocus are `k²` times larger in RayCrafter.
-- Signs can be opposite. Defocus and tilt also differ: RayCrafter measures them from the image point,
-  ContinuWave from the reference.
+  times the radius of that circle, astigmatism and defocus are about `k²` times larger in RayCrafter.
+- Tilt cannot be compared, because RayCrafter leaves out that of the beam as a whole. Nor can defocus,
+  unless the light is nearly collimated: otherwise RayCrafter measures it from the image point.
 
 ## What is not simulated
 

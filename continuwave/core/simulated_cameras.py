@@ -91,7 +91,7 @@ class SimulatedDiffuserCamera(Camera):
                     self._frames, lit = finished.result()
                     self.has_no_image = False
                     if lit < LIT_WARNING_FRACTION:
-                        self.message = (
+                        self.message = (f"{self.message}. " if self.message else "") + (
                             f"Light fills only {lit:.0%} of the chip. Make the detector smaller, "
                             "or put a region of interest inside the light"
                         )
@@ -150,7 +150,7 @@ class VirtualOptics:
     focal_length_mm: float = 0.0  # 0 for no lens
     lens_gap_mm: float = 0.0  # From the lens to the diffuser
     aberration_index: int = 3  # In ZERNIKE_TERMS
-    aberration_rad: float = 0.0
+    aberration_waves: float = 0.0  # RMS, with Zemax's sign
 
 
 class VirtualOpticsCamera(SimulatedDiffuserCamera):
@@ -179,7 +179,7 @@ class VirtualOpticsCamera(SimulatedDiffuserCamera):
             self._settings.diffuser_distance_mm,
             self.optics.focal_length_mm,
             self.optics.lens_gap_mm,
-            self.optics.aberration_rad,
+            self.optics.aberration_waves,
             self._settings.wavelength_nm,
             self.optics.aberration_index,
         )

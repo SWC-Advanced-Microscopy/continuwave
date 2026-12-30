@@ -1,6 +1,6 @@
 """Focal spots calculated from a wavefront: the Strehl ratio and the 3D point spread function.
 
-Both take the circle inscribed in the phase image as the pupil of a perfect objective, evenly
+Both take the circle inscribed in the wavefront as the pupil of a perfect objective, evenly
 filled with light, and ignore polarisation.
 """
 
@@ -27,28 +27,28 @@ class PointSpreadFunction:
         return np.unravel_index(self.intensity.argmax(), self.intensity.shape)
 
 
-def strehl_ratio(phase_rad: np.ndarray) -> float:
+def strehl_ratio(opd_waves: np.ndarray) -> float:
     """Intensity at the nominal focus relative to that of a flat wavefront, from 0 to 1.
 
     Remove the tilt first: it only moves the spot sideways, but lowers this number.
     """
-    inside = _pupil_radius(phase_rad.shape[0]) <= 1
-    return float(np.abs(np.exp(1j * phase_rad[inside]).mean()) ** 2)
+    inside = _pupil_radius(opd_waves.shape[0]) <= 1
+    return float(np.abs(np.exp(-2j * np.pi * opd_waves[inside]).mean()) ** 2)
 
 
 def point_spread_function(
-    phase_rad: np.ndarray,
+    opd_waves: np.ndarray,
     wavelength_nm: float,
     numerical_aperture: float,
     refractive_index: float = 1.0,
     field_scale: float = 1.0,
 ) -> PointSpreadFunction:
-    """Calculate the 3D point spread function of a square phase image.
+    """Calculate the 3D point spread function of a square wavefront.
 
     Parameters
     ----------
-    phase_rad : np.ndarray
-        Wavefront at the pupil.
+    opd_waves : np.ndarray
+        Wavefront at the pupil, with Zemax's sign.
     wavelength_nm : float
         Wavelength in vacuum.
     numerical_aperture, refractive_index : float
@@ -60,9 +60,9 @@ def point_spread_function(
         raise ValueError("The numerical aperture must be below the refractive index")
 
     size = (PUPIL_POINTS, PUPIL_POINTS)
-    phase = cv2.resize(phase_rad.astype(np.float64), size, interpolation=cv2.INTER_CUBIC)
+    opd = cv2.resize(opd_waves.astype(np.float64), size, interpolation=cv2.INTER_CUBIC)
     radius = _pupil_radius(PUPIL_POINTS)
-    pupil = np.where(radius <= 1, np.exp(1j * phase), 0)
+    pupil = np.where(radius <= 1, np.exp(-2j * np.pi * opd), 0)
     pupil /= np.count_nonzero(radius <= 1)  # A flat wavefront then has a peak of 1
 
     # Refractive index times the cosine of the angle of each ray to the axis

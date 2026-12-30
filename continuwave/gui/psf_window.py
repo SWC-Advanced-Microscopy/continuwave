@@ -18,7 +18,7 @@ from continuwave.core.zernike import ZERNIKE_TERMS, zernike_surface
 MEASURED = "Measured wavefront"
 UPDATE_INTERVAL_MS = 150  # Live measurements redraw the window no more often than this
 TERM_PIXELS = 128
-FLAT_PHASE = np.zeros((TERM_PIXELS, TERM_PIXELS))
+FLAT_WAVEFRONT = np.zeros((TERM_PIXELS, TERM_PIXELS))
 
 
 class PsfWindow(QWidget):
@@ -27,15 +27,15 @@ class PsfWindow(QWidget):
     def __init__(self, parent: QWidget):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Point spread function")
-        self._phase: np.ndarray | None = None
-        self._phase_wavelength_nm = 0.0  # That of the measurement
+        self._opd: np.ndarray | None = None
+        self._opd_wavelength_nm = 0.0  # That of the measurement
         self._term_wavelength_nm = 0.0  # That of the settings, for the Zernike terms
         self._ideal_optics: tuple | None = None  # Those of the lower row, which rarely change
 
         self.source_box = QComboBox()
         self.source_box.addItems([MEASURED] + [name for _, _, name in ZERNIKE_TERMS[1:]])
         self.source_box.setToolTip("Wavefront to use")
-        self.amplitude_box = self._number_box(-50, 50, 1.0, 0.1, "Size of the Zernike term")
+        self.amplitude_box = self._number_box(-10, 10, 0.1, 0.05, "Size of the Zernike term")
         self.aperture_box = self._number_box(0.01, 1.6, 0.5, 0.05, "Numerical aperture")
         self.index_box = self._number_box(1.0, 1.7, 1.0, 0.01, "Refractive index at the focus")
         self.field_box = self._number_box(0.5, 3, 1.0, 0.5, "Size of the field shown")
@@ -44,7 +44,7 @@ class PsfWindow(QWidget):
         controls = QHBoxLayout()
         for label, box in (
             ("Wavefront", self.source_box),
-            ("Amplitude (rad)", self.amplitude_box),
+            ("Amplitude (waves RMS)", self.amplitude_box),
             ("NA", self.aperture_box),
             ("Refractive index", self.index_box),
             ("Field", self.field_box),
@@ -69,9 +69,9 @@ class PsfWindow(QWidget):
         self._timer.timeout.connect(self.redraw)
         self._on_source(MEASURED)
 
-    def set_wavefront(self, phase_rad: np.ndarray, wavelength_nm: float) -> None:
+    def set_wavefront(self, opd_waves: np.ndarray, wavelength_nm: float) -> None:
         """Use a new measurement. Redraws soon, if the window is open."""
-        self._phase, self._phase_wavelength_nm = phase_rad, wavelength_nm
+        self._opd, self._opd_wavelength_nm = opd_waves, wavelength_nm
         self._schedule()
 
     def set_wavelength(self, wavelength_nm: float) -> None:
@@ -88,12 +88,12 @@ class PsfWindow(QWidget):
         """Calculate and draw the sections."""
         source = self.source_box.currentText()
         if source == MEASURED:
-            phase, wavelength_nm = self._phase, self._phase_wavelength_nm
+            opd, wavelength_nm = self._opd, self._opd_wavelength_nm
         else:
             wavelength_nm = self._term_wavelength_nm
             index = self.source_box.currentIndex()
-            phase = self.amplitude_box.value() * zernike_surface(index, TERM_PIXELS)
-        if phase is None:
+            opd = self.amplitude_box.value() * zernike_surface(index, TERM_PIXELS)
+        if opd is None:
             self.message_label.setText("No measurement yet")
             return
 
@@ -104,9 +104,9 @@ class PsfWindow(QWidget):
             self.field_box.value(),
         )
         try:
-            spot = point_spread_function(phase, *optics)
+            spot = point_spread_function(opd, *optics)
             if optics != self._ideal_optics:
-                self._draw(1, "Flat wavefront", point_spread_function(FLAT_PHASE, *optics))
+                self._draw(1, "Flat wavefront", point_spread_function(FLAT_WAVEFRONT, *optics))
                 self._ideal_optics = optics
         except ValueError as error:
             self.message_label.setText(str(error))

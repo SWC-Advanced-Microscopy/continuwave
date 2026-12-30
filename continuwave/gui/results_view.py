@@ -19,16 +19,11 @@ from PyQt6.QtWidgets import (
 from continuwave.core.focal_length import focal_length_m, longest_focal_length_m
 from continuwave.core.psf import strehl_ratio
 from continuwave.core.sensor import SensorSettings, Wavefront
-from continuwave.core.zernike import ZERNIKE_TERMS, edge_to_rms, subtract_terms
+from continuwave.core.zernike import TILT_X, TILT_Y, ZERNIKE_TERMS, subtract_terms
 
 VALID_WARNING_FRACTION = 0.9
-TILT_TERMS = (1, 2)  # Indices in ZERNIKE_TERMS
-RMS_TERMS = "waves, RMS terms"  # Differs only in the Zernike coefficients
-UNITS = {
-    "radians": ("rad", 1.0),
-    "waves": ("waves", 1 / (2 * np.pi)),
-    RMS_TERMS: ("waves", 1 / (2 * np.pi)),
-}
+TILT_TERMS = (TILT_X, TILT_Y)
+UNITS = {"waves": ("waves", 1.0), "radians": ("rad", 2 * np.pi)}
 
 
 class MapPlot(pg.GraphicsLayoutWidget):
@@ -63,12 +58,12 @@ class MapPlot(pg.GraphicsLayoutWidget):
 class ResultsView(QWidget):
     """Everything calculated by a measurement."""
 
-    # Phase (rad) without tilt or the terms subtracted, and the wavelength (nm)
-    phase_shown = pyqtSignal(object, float)
+    # Path difference (waves) without tilt or the terms subtracted, and the wavelength (nm)
+    opd_shown = pyqtSignal(object, float)
 
     def __init__(self):
         super().__init__()
-        self.phase_map = MapPlot("Phase")
+        self.wavefront_map = MapPlot("Wavefront")
         self.x_map = MapPlot("x displacement")
         self.y_map = MapPlot("y displacement")
 
@@ -82,10 +77,7 @@ class ResultsView(QWidget):
 
         self.units_box = QComboBox()
         self.units_box.addItems(list(UNITS))
-        self.units_box.setToolTip(
-            "Zernike coefficients are the value at the edge of the circle,\n"
-            "or with RMS terms the RMS over the circle, as in Zemax and RayCrafter"
-        )
+        self.units_box.setToolTip("Signs and scale as in Zemax")
         self.units_box.currentTextChanged.connect(self._redraw)
         self.subtract_tilt_box = QCheckBox("Subtract tilt")
         self.subtract_tilt_box.setToolTip("Show the wavefront without tilt")
@@ -98,7 +90,7 @@ class ResultsView(QWidget):
         self.term_actions = {}
         for index, (_, _, name) in enumerate(ZERNIKE_TERMS):
             if index > max(TILT_TERMS):  # Piston is never shown, and tilt has its own box
-                action = menu.addAction(name.capitalize())
+                action = menu.addAction(name)
                 action.setCheckable(True)
                 action.toggled.connect(self._on_terms)
                 self.term_actions[index] = action
@@ -133,7 +125,7 @@ class ResultsView(QWidget):
         focal_length_row.addWidget(self.lens_distance_box)
 
         plots = QGridLayout()
-        plots.addWidget(self.phase_map, 0, 0, 1, 2)
+        plots.addWidget(self.wavefront_map, 0, 0, 1, 2)
         plots.addWidget(self.zernike_plot, 0, 2, 1, 2)
         plots.addWidget(self.x_map, 1, 0, 1, 2)
         plots.addWidget(self.y_map, 1, 2, 1, 2)
@@ -153,6 +145,7 @@ class ResultsView(QWidget):
         self._wavefront: Wavefront | None = None
         self._settings: SensorSettings | None = None
         self._failure = ""  # Why the last measurement failed, if it did
+        self._camera_has_image = True
 
     def show_wavefront(self, wavefront: Wavefront, settings: SensorSettings) -> None:
         """Display a new result and remember the settings it was measured with."""
@@ -165,12 +158,20 @@ class ResultsView(QWidget):
         self._failure = reason
         self._show_warning()
 
+    def show_camera_has_image(self, has_image: bool) -> None:
+        """Say that the results are old for as long as the camera has no image."""
+        self._camera_has_image = has_image
+        self._show_warning()
+
     def _show_warning(self) -> None:
         text = ""
-        if self._failure:
-            text = self._failure
+        problem = self._failure if self._camera_has_image else "The camera has no image"
+        if problem:
+            text = problem
             if self._wavefront is not None:
                 text += ". These results are old"
+        elif self._wavefront is None:
+            pass
         elif self._wavefront.displacement.valid_fraction < VALID_WARNING_FRACTION:
             valid = self._wavefront.displacement.valid_fraction
             text = f"Warning: only {valid:.0%} of the pattern was tracked"
@@ -202,17 +203,17 @@ class ResultsView(QWidget):
         unit, scale = UNITS[self.units_box.currentText()]
         terms = [index for index, action in self.term_actions.items() if action.isChecked()]
         # Tilt only moves the focal spot, so it never counts in the Strehl ratio
-        untilted = subtract_terms(wavefront.phase_rad, [*TILT_TERMS, *terms])
+        untilted = subtract_terms(wavefront.opd_waves, [*TILT_TERMS, *terms])
         if self.subtract_tilt_box.isChecked():
-            subtracted, phase = [*TILT_TERMS, *terms], untilted * scale
+            subtracted, shown = [*TILT_TERMS, *terms], untilted * scale
         else:
-            subtracted, phase = terms, subtract_terms(wavefront.phase_rad, terms) * scale
-        self.phase_map.set_map(phase, unit)
+            subtracted, shown = terms, subtract_terms(wavefront.opd_waves, terms) * scale
+        self.wavefront_map.set_map(shown, unit)
         self.x_map.set_map(wavefront.displacement.x_px, "px")
         self.y_map.set_map(wavefront.displacement.y_px, "px")
 
-        inside = _inside_circle(phase.shape[0])
-        values = phase[inside]
+        inside = _inside_circle(shown.shape[0])
+        values = shown[inside]
         self.stats_label.setText(
             f"Peak to valley {np.ptp(values):.3f} {unit}     RMS {values.std():.3f} {unit}     "
             f"Strehl ratio {strehl_ratio(untilted):.2f}"
@@ -220,12 +221,11 @@ class ResultsView(QWidget):
 
         self.focal_length_label.setText(self._focal_length_text())
 
-        rms_terms = self.units_box.currentText() == RMS_TERMS
-        hidden = {"piston"}
+        hidden = {"Piston"}
         hidden |= {ZERNIKE_TERMS[index][2] for index in subtracted}
         bars = [
-            (name, value * scale * (edge_to_rms(name) if rms_terms else 1))
-            for name, value in zip(wavefront.zernike_names, wavefront.zernike_rad)
+            (name, value * scale)
+            for name, value in zip(wavefront.zernike_names, wavefront.zernike_waves)
             if name not in hidden
         ]
         positions = np.arange(len(bars))
@@ -236,10 +236,10 @@ class ResultsView(QWidget):
         limit = 1.1 * max([abs(value) for _, value in bars] + [1e-3])
         self.zernike_plot.setXRange(-limit, limit, padding=0)
         self.zernike_plot.setYRange(-0.5, max(len(bars), 1) - 0.5, padding=0)
-        self.zernike_plot.setLabel("bottom", f"{unit} RMS" if rms_terms else unit)
+        self.zernike_plot.setLabel("bottom", f"{unit} RMS")
 
         self._show_warning()
-        self.phase_shown.emit(untilted, self._settings.wavelength_nm)
+        self.opd_shown.emit(untilted, self._settings.wavelength_nm)
 
 
 def _format_length(length_m: float) -> str:
@@ -251,7 +251,7 @@ def _format_length(length_m: float) -> str:
 
 def _short_name(name: str) -> str:
     """Abbreviate the longest Zernike names, so that the chart fits a small window."""
-    return name.replace("secondary", "2nd").replace("astigmatism", "astig.")
+    return name.replace("Secondary", "2nd").replace("stigmatism", "stig.")
 
 
 def _inside_circle(side: int) -> np.ndarray:

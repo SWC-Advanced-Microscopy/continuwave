@@ -44,7 +44,8 @@ on this computer (through `~/.raycrafter/agent_link.json`), unless that was star
 2. Press **Set reference**.
 3. Change the optics, then press **Measure** or **Live**.
 
-Zernike terms such as tilt or defocus can be subtracted. The Strehl ratio is always shown without
+Signs and Zernike coefficients (waves RMS, Noll's order) are Zemax's, so they can be compared with
+Zemax and RayCrafter. Terms such as tilt or defocus can be subtracted. The Strehl ratio is always shown without
 tilt. **PSF** shows the focal spot the wavefront would give in an objective whose pupil it fills.
 
 The focal length is that of whatever was added since the reference: positive if it converges the
@@ -58,7 +59,7 @@ from continuwave.core.sensor import SensorSettings, WavefrontSensor
 
 sensor = WavefrontSensor(SensorSettings(pixel_size_um=3.45, diffuser_distance_mm=16))
 sensor.set_reference(reference_image)
-wavefront = sensor.measure(test_image)  # .phase_rad, .zernike_rad, .zernike_names
+wavefront = sensor.measure(test_image)  # .opd_waves, .zernike_waves, .zernike_names
 ```
 
 

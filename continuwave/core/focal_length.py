@@ -3,21 +3,22 @@
 import numpy as np
 
 from continuwave.core.sensor import SensorSettings, Wavefront
-from continuwave.core.zernike import ZERNIKE_TERMS, fit_zernikes
+from continuwave.core.zernike import DEFOCUS, fit_zernikes
 
-DEFOCUS = 3  # Index in ZERNIKE_TERMS
-SMALLEST_DEFOCUS_RAD = 0.2  # About the error of a measurement. Less than this may be noise
+SMALLEST_DEFOCUS_WAVES = 0.02  # RMS. About the error of a measurement. Less than this may be noise
 
 
-def _focus_distance_m(defocus_rad: float, wavefront: Wavefront, settings: SensorSettings) -> float:
+def _focus_distance_m(
+    defocus_waves: float, wavefront: Wavefront, settings: SensorSettings
+) -> float:
     """Distance to the focus of a wavefront with this Zernike defocus.
 
-    Light that converges to a focus at distance R has a phase of -pi r^2 / (wavelength R). The
-    defocus term contributes 2 x defocus x (r / a)^2, where a is the radius of the circle.
+    Light that converges to a focus at distance R has a path difference of r^2 / (2 R). The defocus
+    term contributes 2 sqrt(3) x defocus x (r / a)^2, where a is the radius of the circle.
     """
-    side_px = wavefront.phase_rad.shape[0] * wavefront.displacement.spacing_px
+    side_px = wavefront.opd_waves.shape[0] * wavefront.displacement.spacing_px
     radius_m = side_px / 2 * settings.pixel_size_um * 1e-6
-    return -np.pi * radius_m**2 / (2 * settings.wavelength_nm * 1e-9 * defocus_rad)
+    return radius_m**2 / (4 * np.sqrt(3) * settings.wavelength_nm * 1e-9 * defocus_waves)
 
 
 def focal_length_m(
@@ -40,12 +41,12 @@ def focal_length_m(
     float or None
         None if there is too little defocus to tell (see ``longest_focal_length_m``).
     """
-    defocus_rad = fit_zernikes(wavefront.phase_rad, len(ZERNIKE_TERMS))[DEFOCUS]
-    if abs(defocus_rad) < SMALLEST_DEFOCUS_RAD:
+    defocus_waves = fit_zernikes(wavefront.opd_waves)[DEFOCUS]
+    if abs(defocus_waves) < SMALLEST_DEFOCUS_WAVES:
         return None
-    return _focus_distance_m(defocus_rad, wavefront, settings) + lens_distance_mm / 1000
+    return _focus_distance_m(defocus_waves, wavefront, settings) + lens_distance_mm / 1000
 
 
 def longest_focal_length_m(wavefront: Wavefront, settings: SensorSettings) -> float:
     """The focal length above which the defocus is lost in the noise."""
-    return abs(_focus_distance_m(SMALLEST_DEFOCUS_RAD, wavefront, settings))
+    return abs(_focus_distance_m(SMALLEST_DEFOCUS_WAVES, wavefront, settings))

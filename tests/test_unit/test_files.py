@@ -24,7 +24,7 @@ def test_measurement_round_trip(tmp_path):
         reference,
         reference[::-1],
         SensorSettings(pixel_size_um=3.45),
-        ["piston", "defocus"],
+        ["Piston", "Astigmatism 45°"],
         np.array([0, -9.4321]),
         TIME,
         "Cam: one",
@@ -41,14 +41,15 @@ def test_measurement_round_trip(tmp_path):
             "camera_name:Cam  one",
             "frameDownscaleFactor:0.50",
             "zernImSize:64",
-            "zernCoef piston:0.000",
-            "zernCoef defocus:-9.432",
+            "zernConvention:Zemax standard (waves RMS)",
+            "zernCoef Piston:0.0000",
+            "zernCoef Astigmatism 45 deg:-9.4321",
         ]
 
     loaded = files.load_measurement(path)
     np.testing.assert_array_equal(loaded.reference, reference)
     np.testing.assert_array_equal(loaded.test, reference[::-1])
-    assert loaded.zernike_rad == {"piston": 0, "defocus": -9.432}
+    assert loaded.zernikes == {"Piston": 0, "Astigmatism 45 deg": -9.4321}
     assert loaded.settings_changes()["pixel_size_um"] == 3.45
     assert "imageID" not in loaded.metadata
 

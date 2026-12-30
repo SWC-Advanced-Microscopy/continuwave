@@ -125,7 +125,8 @@ class PatternTracker:
                 tracks = moved
         if tracks.fraction < GOOD_FRACTION or self._stretch(tracks) > LARGEST_STRETCH:
             tracks = self._refine(small_test, tracks)
-        if tracks.fraction < SMALLEST_FRACTION or tracks.valid.mean() < SMALLEST_COVERAGE:
+        fewest = max(FEWEST_WINDOWS, SMALLEST_COVERAGE * tracks.valid.size)
+        if tracks.fraction < SMALLEST_FRACTION or tracks.valid.sum() < fewest:
             raise ValueError("The pattern of the reference was not found in the test image")
 
         movement = self._fill_gaps(tracks)

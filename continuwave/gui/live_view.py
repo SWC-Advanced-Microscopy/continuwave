@@ -44,7 +44,7 @@ class LiveView(QWidget):
         self.message_label = QLabel()  # Above the image, always there so that nothing moves
         self.message_label.setWordWrap(True)
         self.message_label.setStyleSheet("color: #ff9f43; font-weight: bold")
-        self.message_label.setFixedHeight(2 * self.message_label.fontMetrics().lineSpacing() + 4)
+        self.message_label.setFixedHeight(3 * self.message_label.fontMetrics().lineSpacing() + 4)
 
         self.overlay_box = QCheckBox("Reference overlay")
         self.overlay_box.setChecked(True)
