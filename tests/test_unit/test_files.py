@@ -1,0 +1,83 @@
+from datetime import datetime
+
+import cv2
+import numpy as np
+import tifffile
+
+from continuwave.core import files
+from continuwave.core.sensor import SensorSettings
+
+TIME = datetime(2026, 1, 2, 3, 4, 5)
+
+
+def test_file_name():
+    assert files.default_file_name(TIME) == "dws_2026-01-02_03-04-05.tiff"
+    assert files.default_file_name(TIME, "lens") == "dws_2026-01-02_03-04-05_lens.tiff"
+
+
+def test_measurement_round_trip(tmp_path):
+    reference = np.arange(600, dtype=np.uint8).reshape(20, 30)
+    path = tmp_path / "data.tiff"
+    files.save_measurement(
+        path,
+        reference,
+        reference[::-1],
+        SensorSettings(pixel_size_um=3.45),
+        ["piston", "defocus"],
+        np.array([0, -9.4321]),
+        TIME,
+        "Cam: one",
+    )
+
+    with tifffile.TiffFile(path) as tiff:
+        assert len(tiff.pages) == 2
+        assert tiff.pages[1].description.splitlines() == [
+            "imageID:testImage",
+            "pixSize:3.45",
+            "lambda:635.00",
+            "camDistance:10.00",
+            "time_acquired:2026-01-02_03-04-05",
+            "camera_name:Cam  one",
+            "frameDownscaleFactor:0.50",
+            "zernImSize:64",
+            "zernCoef piston:0.000",
+            "zernCoef defocus:-9.432",
+        ]
+
+    loaded = files.load_measurement(path)
+    np.testing.assert_array_equal(loaded.reference, reference)
+    np.testing.assert_array_equal(loaded.test, reference[::-1])
+    assert loaded.zernike_rad == {"piston": 0, "defocus": -9.432}
+    assert loaded.settings_changes()["pixel_size_um"] == 3.45
+    assert "imageID" not in loaded.metadata
+
+
+def test_reads_packbits_as_matlab_writes(tmp_path):
+    image = np.arange(600, dtype=np.uint8).reshape(20, 30)
+    path = tmp_path / "packbits.tiff"
+    cv2.imwritemulti(str(path), [image, image], [cv2.IMWRITE_TIFF_COMPRESSION, 32773])
+    np.testing.assert_array_equal(files.load_measurement(path).test, image)
+
+
+def test_unknown_metadata_lines_are_ignored():
+    metadata, zernikes = files.parse_metadata("nonsense\nzernCoef defocus:x\nnew:a:b\nlambda:5")
+    assert metadata == {"new": "a:b", "lambda": 5.0}
+    assert zernikes == {}
+
+
+def test_settings_round_trip(tmp_path):
+    path = tmp_path / "settings.json"
+    settings = SensorSettings(grid_points=32, remove_shift=True)
+    files.save_settings(settings, path, {"camera": "Simulated"})
+    assert files.load_settings(path) == (settings, {"camera": "Simulated"})
+
+
+def test_missing_or_damaged_settings(tmp_path):
+    path = tmp_path / "settings.json"
+    assert files.load_settings(path) == (SensorSettings(), {})
+    for text in ("{not json", "[1, 2]"):
+        path.write_text(text)
+        assert files.load_settings(path) == (SensorSettings(), {})
+
+    path.write_text('{"pixel_size_um": "big", "grid_points": 2.5, "wavelength_nm": 500, "x": 1}')
+    assert files.load_settings(path) == (SensorSettings(wavelength_nm=500), {"x": 1})

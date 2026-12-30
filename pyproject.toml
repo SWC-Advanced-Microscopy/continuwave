@@ -1,0 +1,48 @@
+[project]
+name = "continuwave"
+version = "0.1.0"
+description = "Diffuser-based wavefront sensor: live camera view, wavefront and Zernike coefficients"
+authors = [{ name = "Rob Campbell", email = "git@raacampbell.com" }]
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "numpy",
+  "scipy",
+  "opencv-python-headless>=4.10",  # headless: the full build ships its own Qt, which clashes with PyQt6
+  "tifffile",
+  "PyQt6>=6.8",
+  "pyqtgraph>=0.14",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "pre-commit"]
+basler = ["pypylon"]
+
+[project.scripts]
+continuwave = "continuwave.gui.app:main"
+
+[project.urls]
+"Source Code" = "https://github.com/SWC-Advanced-Microscopy/continuwave"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["continuwave*"]
+
+[tool.setuptools.package-data]
+continuwave = ["example_images/*.png"]
+
+[tool.ruff]
+line-length = 100
+lint.select = ["E", "F", "I"]
+
+[tool.ruff.lint.pycodestyle]
+max-line-length = 120
+
+[tool.pytest.ini_options]
+filterwarnings = ["error"]
+testpaths = ["tests"]

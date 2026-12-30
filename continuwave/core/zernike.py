@@ -1,0 +1,89 @@
+"""Zernike polynomials and their fit to a wavefront.
+
+Same order, names and scaling as the MATLAB version: each polynomial reaches 1 at the edge of the
+unit circle, and rows increase downwards (y is positive at the bottom of the image).
+"""
+
+from functools import lru_cache
+from math import factorial
+
+import numpy as np
+
+# (radial order n, azimuthal order m, name)
+ZERNIKE_TERMS = (
+    (0, 0, "piston"),
+    (1, -1, "vertical tilt"),
+    (1, 1, "horizontal tilt"),
+    (2, 0, "defocus"),
+    (2, -2, "oblique astigmatism"),
+    (2, 2, "vertical astigmatism"),
+    (3, -1, "vertical coma"),
+    (3, 1, "horizontal coma"),
+    (3, -3, "vertical trefoil"),
+    (3, 3, "oblique trefoil"),
+    (4, 0, "primary spherical"),
+    (4, -2, "oblique secondary astigmatism"),
+    (4, 2, "vertical secondary astigmatism"),
+    (4, -4, "oblique quadrafoil"),
+    (4, 4, "vertical quadrafoil"),
+)
+
+
+def zernike_names(count: int) -> list[str]:
+    """Names of the first ``count`` terms."""
+    return [name for _, _, name in ZERNIKE_TERMS[:count]]
+
+
+def zernike_polynomial(n: int, m: int, radius: np.ndarray, angle: np.ndarray) -> np.ndarray:
+    """Value of the polynomial of radial order ``n`` and azimuthal order ``m``."""
+    order = abs(m)
+    radial = np.zeros_like(radius)
+    for k in range((n - order) // 2 + 1):
+        coefficient = (-1) ** k * factorial(n - k)
+        coefficient /= (
+            factorial(k) * factorial((n + order) // 2 - k) * factorial((n - order) // 2 - k)
+        )
+        radial += coefficient * radius ** (n - 2 * k)
+
+    return radial * (np.sin(order * angle) if m < 0 else np.cos(order * angle))
+
+
+@lru_cache(maxsize=8)
+def _fit_matrices(side: int, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Mask of the inscribed circle, and the matrix that turns its pixels into coefficients."""
+    axis = (np.arange(side) + 0.5) * 2 / side - 1  # Pixel centres; the image spans -1 to 1
+    x, y = np.meshgrid(axis, axis)
+    radius, angle = np.hypot(x, y), np.arctan2(y, x)
+    inside = radius <= 1
+
+    basis = np.stack(
+        [
+            zernike_polynomial(n, m, radius[inside], angle[inside])
+            for n, m, _ in ZERNIKE_TERMS[:count]
+        ],
+        axis=1,
+    )
+    return inside, np.linalg.pinv(basis)
+
+
+def subtract_tilt(phase: np.ndarray) -> np.ndarray:
+    """Return a square phase image without the tilt found within its inscribed circle."""
+    _, vertical, horizontal = fit_zernikes(phase, 3)
+    axis = (np.arange(phase.shape[0]) + 0.5) * 2 / phase.shape[0] - 1
+    return phase - horizontal * axis[None, :] - vertical * axis[:, None]
+
+
+def fit_zernikes(phase: np.ndarray, count: int = 13) -> np.ndarray:
+    """Least-squares Zernike coefficients of the circle inscribed in a square phase image.
+
+    The coefficients have the units of ``phase``. Piston is set to zero: it cannot be measured.
+    """
+    if phase.shape[0] != phase.shape[1]:
+        raise ValueError("The phase image must be square")
+    if not 1 <= count <= len(ZERNIKE_TERMS):
+        raise ValueError(f"The number of terms must be from 1 to {len(ZERNIKE_TERMS)}")
+
+    inside, fit_matrix = _fit_matrices(phase.shape[0], count)
+    coefficients = fit_matrix @ phase[inside]
+    coefficients[0] = 0
+    return coefficients
