@@ -2,8 +2,12 @@
 
 RayCrafter is an optional extra, so it is imported only inside the functions. They run in a
 process of their own (``watch_window``), started by ``simulated_cameras.RayCrafterCamera``.
+
+RayCrafter gives only the light. The chip is ContinuWave's own (``sensor_placement``), so a detector
+in the design is ignored.
 """
 
+import copy
 import importlib.util
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
@@ -12,19 +16,20 @@ from pathlib import Path
 import numpy as np
 
 from continuwave.core.diffuser import ArrivingRays
+from continuwave.core.sensor_placement import CentralRay
 
 POLL_INTERVAL_S = 0.3  # How often the window is asked for its design
-PUPIL_POINTS = 71  # Rays across the beam
+PUPIL_POINTS = 71  # Rays across the beam. Odd, so that one is in the middle
 
 
 @dataclass
 class TracedDesign:
     """What the simulated sensor needs to know of a design."""
 
-    rays: ArrivingRays
-    width_mm: float  # Of the detector
-    height_mm: float
-    room_mm: float  # Free space in front of the detector, where the diffuser goes
+    rays: ArrivingRays  # On the image plane
+    central_ray: CentralRay
+    field_index: int  # The selected field: a beam, or an object point
+    room_mm: float  # From the last element to the image plane
     wavelength_nm: float
 
 
@@ -34,22 +39,21 @@ def is_installed() -> bool:
 
 
 def trace_design(state) -> TracedDesign:
-    """Trace the selected field of a RayCrafter ``OpticalState`` to its detector.
+    """Trace the selected field of a RayCrafter ``OpticalState`` to its image plane.
 
     Raises
     ------
     ValueError
-        If the design has no rectangular detector.
+        If the design has no light, or the middle of the beam does not arrive.
     """
     from raycrafter.core.field_launch import transmitted
     from raycrafter.core.optic_builder import build_optic
     from raycrafter.core.ray_launch import launch_rays, trace_rays
 
-    detector = state.detector
-    if detector is None:
-        raise ValueError("Put a detector in the RayCrafter design: it is the camera chip")
-    if detector.shape.value != "rectangle":
-        raise ValueError("Make the detector in RayCrafter a rectangle: it is the camera chip")
+    if not state.fields:
+        raise ValueError("The RayCrafter design has no light")
+    state = copy.copy(state)
+    state.detector = None  # The housing of some detectors blocks light
 
     field = state.fields[state.selected_field_index]
     axis = np.linspace(-1, 1, PUPIL_POINTS)
@@ -61,14 +65,17 @@ def trace_design(state) -> TracedDesign:
     rays = trace_rays(optic, launch_rays(state, field, optic, pupil_x, pupil_y))
     arrived = transmitted(rays)
     x, y, cosine_x, cosine_y, cosine_z = (
-        np.asarray(getattr(rays, name), dtype=float)[arrived] for name in "xyLMN"
+        np.asarray(getattr(rays, name), dtype=float) for name in "xyLMN"
     )
+    at_plane = np.stack([x, y, cosine_x / cosine_z, cosine_y / cosine_z])
+    # The middle one may be blocked, as in a telescope, and still says where the beam is
+    central_ray = at_plane[:, np.argmin(np.hypot(pupil_x, pupil_y))]
+    if not np.isfinite(central_ray).all():
+        raise ValueError("The middle of the beam does not reach RayCrafter's image plane")
     return TracedDesign(
-        ArrivingRays(
-            pupil_x[arrived], pupil_y[arrived], x, y, cosine_x / cosine_z, cosine_y / cosine_z
-        ),
-        detector.width_mm,
-        detector.height_mm,
+        ArrivingRays(pupil_x[arrived], pupil_y[arrived], *at_plane[:, arrived]),
+        CentralRay(*map(float, central_ray)),
+        state.selected_field_index,
         state.image_z - state.last_back_z() if state.elements else np.inf,
         field.wavelength_nm,
     )

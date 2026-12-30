@@ -400,3 +400,42 @@ def test_strehl_ratio_says_which_circle_it_is_for(window):
     window.live_view.set_region(Region(200, 200, 512))
     measure(window)
     assert "2.56 mm" in cell.note()
+
+
+def test_sensor_in_a_raycrafter_design(window, raycrafter_window):
+    """The chip and its placement are set in the panel, which follows RayCrafter's field."""
+    tools, endpoint = raycrafter_window
+    tools.set_field(0, diameter_mm=20, wavelength_nm=635)
+    tools.add_field()
+    tools.set_field(1, angle_deg=5, diameter_mm=20, wavelength_nm=635)
+    tools.set_image_z(60)
+    tools.select_field(1)
+
+    panel = window.settings_panel
+    assert not panel.placement_group.isVisible()
+    window._cameras["RayCrafter"] = lambda: RayCrafterCamera(str(endpoint))
+    window._on_camera_selected("RayCrafter")
+    assert panel.placement_group.isVisible()
+    assert not panel.face_beam_button.isEnabled()  # No design yet
+    wait_until(lambda: panel.field_label.text() == "Field 1", seconds=60)
+
+    panel.face_beam_button.click()
+    tilt_box = panel.placement_boxes["tilt_x_deg"]
+    assert tilt_box.value() == pytest.approx(-5)
+    exact_mm = window.camera.placement.offset_y_mm
+    tilt_box.setValue(-4)
+    assert window.camera.placement.tilt_x_deg == -4
+    assert window.camera.placement.offset_y_mm == exact_mm  # Not rounded as in its box
+
+    tools.select_field(0)
+    wait_until(lambda: panel.field_label.text() == "Field 0")
+    assert tilt_box.value() == 0
+
+    panel.chip_boxes[0].setValue(700)
+    panel.chip_boxes[1].setValue(600)
+    wait_until(lambda: window.frame is not None and window.frame.shape == (600, 600))
+    window._on_camera_selected("Example images")
+    assert not panel.placement_group.isVisible()
+    window._on_camera_selected("RayCrafter")
+    assert window.camera.chip_px == (700, 600)
+    assert panel.chip_boxes[0].value() == 700

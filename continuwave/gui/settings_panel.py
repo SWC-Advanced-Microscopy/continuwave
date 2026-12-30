@@ -1,6 +1,6 @@
 """Controls for the sensor and camera settings."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
@@ -20,7 +21,14 @@ from PyQt6.QtWidgets import (
 
 from continuwave.core.cameras import Camera
 from continuwave.core.sensor import SETTING_LIMITS, SensorSettings
-from continuwave.core.simulated_cameras import VirtualOptics, VirtualOpticsCamera
+from continuwave.core.sensor_placement import LARGEST_TILT_DEG, SensorPlacement
+from continuwave.core.simulated_cameras import (
+    LARGEST_SIDE_PX,
+    SMALLEST_SIDE_PX,
+    RayCrafterCamera,
+    VirtualOptics,
+    VirtualOpticsCamera,
+)
 from continuwave.core.zernike import ZERNIKE_TERMS, short_name
 from continuwave.gui import style
 
@@ -34,6 +42,15 @@ NUMBER_SETTINGS = {
     "frame_scale": ("Frame scale", 2),
     "grid_points": ("Grid points", None),
     "zernike_count": ("Zernike terms", None),
+}
+
+# name in SensorPlacement: label, largest value, decimals
+PLACEMENT_NUMBERS = {
+    "offset_x_mm": ("Offset x (mm)", 10_000, 3),
+    "offset_y_mm": ("Offset y (mm)", 10_000, 3),
+    "offset_z_mm": ("Offset z (mm)", 10_000, 3),
+    "tilt_x_deg": ("Tilt about x (°)", LARGEST_TILT_DEG, 3),
+    "tilt_y_deg": ("Tilt about y (°)", LARGEST_TILT_DEG, 3),
 }
 
 
@@ -88,6 +105,9 @@ class SettingsPanel(QFrame):
     camera_selected = pyqtSignal(str)
     camera_changed = pyqtSignal()  # Exposure or gain
     optics_changed = pyqtSignal(object)  # VirtualOptics
+    chip_changed = pyqtSignal(object)  # Width and height in pixels
+    placement_changed = pyqtSignal(object)  # SensorPlacement
+    face_beam_requested = pyqtSignal()
 
     def __init__(self, settings: SensorSettings, camera_names: list[str]):
         super().__init__()
@@ -134,7 +154,9 @@ class SettingsPanel(QFrame):
         layout.addWidget(sensor_section)
         layout.addWidget(style.rule())
         layout.addWidget(camera_section)
-        layout.addWidget(self._make_optics_group())  # Last, so that hiding it moves nothing
+        # Last, so that hiding them moves nothing. Never more than one is shown
+        layout.addWidget(self._make_optics_group())
+        layout.addWidget(self._make_placement_group())
         layout.addStretch()
 
         scroll_area = QScrollArea()  # For small screens
@@ -188,6 +210,13 @@ class SettingsPanel(QFrame):
         self.optics_group.setVisible(isinstance(camera, VirtualOpticsCamera))
         if isinstance(camera, VirtualOpticsCamera):
             self._show_optics(camera.optics)
+        self.placement_group.setVisible(isinstance(camera, RayCrafterCamera))
+        if isinstance(camera, RayCrafterCamera):
+            for box, side_px in zip(self.chip_boxes, camera.chip_px):
+                box.blockSignals(True)
+                box.setValue(side_px)
+                box.blockSignals(False)
+            self.show_placement(camera.field_index, camera.placement)
 
     def _make_optics_group(self) -> QWidget:
         """Controls of the virtual optics."""
@@ -212,6 +241,55 @@ class SettingsPanel(QFrame):
             box.valueChanged.connect(self._emit_optics)
         self.aberration_box.currentIndexChanged.connect(self._emit_optics)
         return self.optics_group
+
+    def _make_placement_group(self) -> QWidget:
+        """Controls of the chip in a RayCrafter design, and of where it stands."""
+        self.placement_group = QWidget()
+        section = _Section(3, "Sensor in the design")
+        layout = QVBoxLayout(self.placement_group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        layout.addWidget(style.rule())
+        layout.addWidget(section)
+
+        self.chip_boxes = [_number_box(SMALLEST_SIDE_PX, LARGEST_SIDE_PX, None) for _ in range(2)]
+        for label, box in zip(("Chip width (px)", "Chip height (px)"), self.chip_boxes):
+            section.add_row(label, box)
+            box.valueChanged.connect(self._emit_chip)
+        self.field_label = QLabel()
+        section.add_row("Placed for", self.field_label)
+        self.face_beam_button = QPushButton("Face the beam")
+        self.face_beam_button.setToolTip("Centred on the beam and square to it")
+        self.face_beam_button.clicked.connect(self.face_beam_requested)
+        section.add_wide_row(self.face_beam_button)
+        self.placement_boxes = {}
+        for name, (label, largest, decimals) in PLACEMENT_NUMBERS.items():
+            box = _number_box(-largest, largest, decimals)
+            box.valueChanged.connect(self._emit_placement)
+            section.add_row(label, box)
+            self.placement_boxes[name] = box
+        return self.placement_group
+
+    def show_placement(self, field_index: int | None, placement: SensorPlacement) -> None:
+        """Show where the sensor stands for a field, without emitting ``placement_changed``."""
+        has_design = field_index is not None
+        self.field_label.setText(f"Field {field_index}" if has_design else "No design")
+        self.face_beam_button.setEnabled(has_design)
+        self._placement = placement
+        for name, box in self.placement_boxes.items():
+            box.setEnabled(has_design)
+            box.blockSignals(True)
+            box.setValue(getattr(placement, name))
+            box.blockSignals(False)
+
+    def _emit_chip(self) -> None:
+        self.chip_changed.emit(tuple(box.value() for box in self.chip_boxes))
+
+    def _emit_placement(self) -> None:
+        # Only what was typed: the boxes show the other values rounded
+        name = next(name for name, box in self.placement_boxes.items() if box is self.sender())
+        self._placement = replace(self._placement, **{name: self.placement_boxes[name].value()})
+        self.placement_changed.emit(self._placement)
 
     def _show_optics(self, optics: VirtualOptics) -> None:
         boxes = (
